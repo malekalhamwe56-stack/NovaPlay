@@ -37,6 +37,17 @@ final class SystemMonitor: ObservableObject {
     private let pathMonitor = NWPathMonitor()
     private var started = false
 
+    /// Current network for the connection log (plain English, e.g. "satisfied,cellular,expensive").
+    static var networkDescription: String {
+        let p = shared.pathMonitor.currentPath
+        var parts = ["\(p.status)"]
+        if p.usesInterfaceType(.wifi) { parts.append("wifi") }
+        if p.usesInterfaceType(.cellular) { parts.append("cellular") }
+        if p.usesInterfaceType(.wiredEthernet) { parts.append("wired") }
+        if p.isExpensive { parts.append("expensive") }
+        return parts.joined(separator: ",")
+    }
+
     func start() {
         guard !started else { return }
         started = true

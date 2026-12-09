@@ -75,6 +75,37 @@ enum PS5Pairing {
     }
 }
 
+/// سجل الاتصال: آخر 400 سطر من محاولة الاتصال الأخيرة، يُنسخ من شاشة الخطأ لمعرفة السبب.
+enum ConnectionLog {
+    private static let lock = NSLock()
+    private static var lines: [String] = []
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    static func add(_ msg: String) {
+        lock.lock(); defer { lock.unlock() }
+        lines.append("\(clock.string(from: Date())) \(msg)")
+        if lines.count > 400 { lines.removeFirst(lines.count - 400) }
+    }
+
+    static func clear() {
+        lock.lock(); defer { lock.unlock() }
+        lines.removeAll()
+    }
+
+    static var text: String {
+        lock.lock(); defer { lock.unlock() }
+        let info = Bundle.main.infoDictionary
+        let version = "\(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
+        return (["NOVA Play \(version) — iOS \(ProcessInfo.processInfo.operatingSystemVersionString)"] + lines)
+            .joined(separator: "\n")
+    }
+}
+
 /// أدوات مشتركة للتعامل مع مكتبة الاتصال.
 enum PS5Library {
     private static let once: Void = {
@@ -90,8 +121,16 @@ enum PS5Library {
     }
 
     static func log(_ level: Int32, _ msg: String) {
+        let tag: String
+        switch level {
+        case 1: tag = "E"
+        case 2: tag = "W"
+        case 4: tag = "I"
+        default: tag = "\(level)"
+        }
+        ConnectionLog.add("[\(tag)] \(msg)")
         #if DEBUG
-        print("[PS5 \(level)] \(msg)")
+        print("[PS5 \(tag)] \(msg)")
         #endif
     }
 

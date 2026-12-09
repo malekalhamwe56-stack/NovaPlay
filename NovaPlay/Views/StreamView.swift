@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Translation
 
 /// شاشة اللعب (أفقي): الصورة بعد المعالجة + المؤشرات + الترجمة + لوحة تحكم سريعة.
@@ -14,6 +15,7 @@ struct StreamView: View {
     @State private var translationConfig: TranslationSession.Configuration?
     @State private var pinText = ""
     @State private var keyboardDraft = ""
+    @State private var logCopied = false
     @ObservedObject private var profiles = GameProfiles.shared
 
     private var ps5Source: PS5StreamSource? { engine.source as? PS5StreamSource }
@@ -127,11 +129,21 @@ struct StreamView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
             if !link.state.isBusy {
-                Button("إغلاق") { dismiss() }
+                HStack(spacing: 12) {
+                    Button(logCopied ? "تم النسخ ✓" : "نسخ سجل الاتصال") {
+                        UIPasteboard.general.string = ConnectionLog.text + "\n" + link.state.text
+                        logCopied = true
+                    }
                     .font(.subheadline.bold())
-                    .foregroundStyle(Theme.bg)
-                    .frame(width: 140, height: 44)
-                    .background(Theme.brandGradient, in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(Theme.cyan)
+                    .frame(width: 170, height: 44)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.cyan.opacity(0.6)))
+                    Button("إغلاق") { dismiss() }
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.bg)
+                        .frame(width: 140, height: 44)
+                        .background(Theme.brandGradient, in: RoundedRectangle(cornerRadius: 12))
+                }
             }
         }
         .padding(28)

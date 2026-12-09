@@ -89,21 +89,34 @@ final class PS5StreamSource: StreamSource {
     /// يختار المسار: الشبكة المحلية أولًا، ثم العنوان الخارجي، ثم خوادم PlayStation.
     /// يعيد حالة الجهاز إن أجاب على الاستعلام.
     private func chooseRoute() async -> PS5Discovery.Console? {
+        ConnectionLog.add("console \(name): lan=\(console.host) remote=\(remoteHost ?? "-") psnOnly=\(console.psnOnly) psnReady=\(psnAvailable) duid=\(console.duid == nil ? "no" : "yes")")
+        ConnectionLog.add("settings: forceInternet=\(settings.remoteForce) autoFallback=\(settings.remoteAutoFallback) psnFallback=\(settings.psnFallback) network=\(SystemMonitor.networkDescription)")
         if console.psnOnly {
             route = .psn; return nil
         }
         if settings.remoteForce {
-            if let r = remoteHost { route = .remoteHost; host = r; return await PS5Discovery.query(host: r, timeout: 2.5) }
-            if psnAvailable { route = .psn; return nil }
+            if let r = remoteHost {
+                route = .remoteHost; host = r
+                let c = await PS5Discovery.query(host: r, timeout: 2.5)
+                ConnectionLog.add("forced internet: query \(r) -> \(c.map { $0.awake ? "awake" : "rest" } ?? "no reply")")
+                return c
+            }
+            if psnAvailable { ConnectionLog.add("forced internet: no external address, using PSN"); route = .psn; return nil }
         }
         if let local = await PS5Discovery.query(host: console.host, timeout: 1.5) {
+            ConnectionLog.add("lan query \(console.host) -> \(local.awake ? "awake" : "rest")")
             route = .lan; host = console.host
             return local
         }
+        ConnectionLog.add("lan query \(console.host) -> no reply")
         if settings.remoteAutoFallback {
             if let r = remoteHost {
                 route = .remoteHost; host = r
-                if let c = await PS5Discovery.query(host: r, timeout: 2.5) { return c }
+                if let c = await PS5Discovery.query(host: r, timeout: 2.5) {
+                    ConnectionLog.add("remote query \(r) -> \(c.awake ? "awake" : "rest")")
+                    return c
+                }
+                ConnectionLog.add("remote query \(r) -> no reply")
                 // لا رد من العنوان الخارجي: إن توفر PSN فهو أضمن
                 if psnAvailable && settings.psnFallback { route = .psn; return nil }
                 return nil
@@ -116,6 +129,7 @@ final class PS5StreamSource: StreamSource {
 
     func start() {
         PS5Library.ensureInitialized()
+        ConnectionLog.clear()
         let link = PS5Link.shared
         link.consoleName = name
         link.psnStep = ""
@@ -127,6 +141,7 @@ final class PS5StreamSource: StreamSource {
             // 0) اختيار المسار (البيت، عنوان خارجي، أو خوادم PlayStation)
             let status = await self.chooseRoute()
             let route = self.route
+            ConnectionLog.add("route: \(route)")
             await MainActor.run { link.route = route }
             if Task.isCancelled || self.stopped { return }
 
@@ -138,6 +153,7 @@ final class PS5StreamSource: StreamSource {
                     await MainActor.run { link.state = .connecting }
                     self.openSession(psnToken: token)
                 } catch {
+                    ConnectionLog.add("PSN token: \(error.localizedDescription)")
                     await MainActor.run { link.state = .failed(error.localizedDescription) }
                 }
                 return
@@ -315,6 +331,7 @@ final class PS5StreamSource: StreamSource {
         cb.on_quit = { reason, text, _ in
             var why = nova_quit_reason_string(reason).map { String(cString: $0) } ?? "سبب غير معروف"
             if let text { why += " — " + String(cString: text) }
+            ConnectionLog.add("quit: reason \(reason) \(why)")
             DispatchQueue.main.async {
                 if case .streaming = PS5Link.shared.state { PS5Link.shared.state = .ended(why) }
                 else { PS5Link.shared.state = .failed(why) }
@@ -352,8 +369,10 @@ final class PS5StreamSource: StreamSource {
         }
         cb.on_status = { text, _ in
             guard let text else { return }
+            let raw = String(cString: text)
+            ConnectionLog.add("status: \(raw)")
             let step: String
-            switch String(cString: text) {
+            switch raw {
             case "psn:upnp": step = "تجهيز الاتصال عبر الإنترنت…"
             case "psn:session": step = "الدخول إلى خوادم PlayStation…"
             case "psn:start": step = "إيقاظ الجهاز والوصول إليه…"
@@ -391,6 +410,7 @@ final class PS5StreamSource: StreamSource {
             }
         }
         guard let s else {
+            ConnectionLog.add("session_create failed: \(err) \(PS5Library.errorText(err))")
             ref.release(); selfRef = nil
             DispatchQueue.main.async { PS5Link.shared.state = .failed(PS5Library.errorText(err)) }
             return
@@ -403,6 +423,7 @@ final class PS5StreamSource: StreamSource {
         let isPSN = route == .psn
         sessionQueue.async { [weak self] in
             let started = nova_session_start(s)
+            ConnectionLog.add("session_start: \(started) \(PS5Library.errorText(started))")
             guard started != 0, self?.stopped == false else { return }
             DispatchQueue.main.async {
                 PS5Link.shared.state = .failed(isPSN
