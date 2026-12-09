@@ -239,17 +239,18 @@ enum CalibrationPattern {
             ctx.setFillColor(UIColor.black.cgColor)
             ctx.fill(CGRect(origin: .zero, size: size))
             ctx.setStrokeColor(UIColor.white.cgColor)
-            ctx.setLineWidth(3)
+            ctx.setLineWidth(2)
             let step: CGFloat = 80
             var x: CGFloat = size.width.truncatingRemainder(dividingBy: step) / 2
             while x < size.width { ctx.move(to: CGPoint(x: x, y: 0)); ctx.addLine(to: CGPoint(x: x, y: size.height)); x += step }
             var y: CGFloat = size.height.truncatingRemainder(dividingBy: step) / 2
             while y < size.height { ctx.move(to: CGPoint(x: 0, y: y)); ctx.addLine(to: CGPoint(x: size.width, y: y)); y += step }
             ctx.strokePath()
-            // دوائر عند الأطراف حيث يظهر الانحراف أوضح
-            ctx.setLineWidth(5)
-            for (cx, cy) in [(0.08, 0.1), (0.92, 0.1), (0.08, 0.9), (0.92, 0.9), (0.5, 0.5)] {
-                ctx.strokeEllipse(in: CGRect(x: size.width * cx - 50, y: size.height * cy - 50, width: 100, height: 100))
+            // دوائر عند الزوايا ونص كل طرف حيث يظهر الانحراف أوضح، ودائرة بالنص للمقارنة (لازم تكون نظيفة)
+            ctx.setLineWidth(4)
+            for (cx, cy) in [(0.08, 0.1), (0.92, 0.1), (0.08, 0.9), (0.92, 0.9), (0.5, 0.5),
+                             (0.04, 0.5), (0.96, 0.5), (0.5, 0.07), (0.5, 0.93)] {
+                ctx.strokeEllipse(in: CGRect(x: size.width * cx - 40, y: size.height * cy - 40, width: 80, height: 80))
             }
         }
         return pb

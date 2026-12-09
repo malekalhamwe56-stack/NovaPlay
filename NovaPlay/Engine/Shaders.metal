@@ -2,18 +2,29 @@
 using namespace metal;
 
 // ───────────────────────────────────────────────────────────────
-//  المرحلة الأخيرة: ملاءمة الصورة + تصحيح الانحراف اللوني الشعاعي + الحدة
+//  المرحلة الأخيرة: ملاءمة الصورة + تصحيح الانحراف اللوني الجانبي + الحدة
+//
+//  عدسة النظارة تصغّر الأحمر (يرجع لجوّا) وتكبّر الأزرق (يطلع لبرّا)، والفرق صفر
+//  بالمركز ويكبر بسرعة نحو الحواف. نرسل كل لون معكوس هالتشوّه، فيوصل مطابقًا لعينك.
+//  التصحيح مربوط بالعدسة (مساحة العين على الشاشة)، مش بحجم الصورة: فيضل صحيحًا
+//  مع أي حجم شاشة افتراضية. بوضع 3D (جنبًا إلى جنب) كل عين لها مركز معكوس.
 // ───────────────────────────────────────────────────────────────
 struct FinalParams {
-    float2 rectOrigin;   // موضع الصورة داخل الشاشة (بكسل)
-    float2 rectSize;     // حجم الصورة داخل الشاشة (بكسل)
-    float  kRed;         // معامل تصغير/تكبير القناة الحمراء عند الأطراف
-    float  kBlue;        // معامل القناة الزرقاء
-    float  falloff;      // كيف يزيد التصحيح من المركز للأطراف
+    float2 rectOrigin;   // موضع الصورة داخل مساحة العين (بكسل)
+    float2 rectSize;     // حجم الصورة داخل مساحة العين (بكسل)
+    float2 eyeSize;      // مساحة العين: الشاشة كلها، أو نصفها بوضع 3D
+    float2 center;       // مركز العدسة: إزاحة كنسبة من نصف العرض/الارتفاع (العين اليسرى؛ تنعكس أفقيًا لليمنى)
+    float  kRed;         // إزاحة القناة الحمراء عند الحافة الأفقية للعدسة (نسبة من المسافة للمركز)
+    float  kBlue;        // إزاحة القناة الزرقاء
+    float  falloff;      // الإزاحة تكبر مثل r^(1+falloff)
     float  sharpen;      // 0..1
     uint   caEnabled;
-    float  pad;
+    uint   sbs;          // 1 = وضع 3D: نفس الصورة لكل عين بتصحيح مستقل
 };
+
+static inline bool inside(float2 uv) {
+    return all(uv >= 0.0) && all(uv <= 1.0);
+}
 
 kernel void finalPass(texture2d<half, access::sample> src [[texture(0)]],
                       texture2d<half, access::write>  dst [[texture(1)]],
@@ -24,33 +35,43 @@ kernel void finalPass(texture2d<half, access::sample> src [[texture(0)]],
     constexpr sampler s(filter::linear, address::clamp_to_edge);
 
     float2 pix = float2(gid) + 0.5;
-    float2 uv = (pix - p.rectOrigin) / p.rectSize;
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+    bool rightEye = false;
+    if (p.sbs != 0 && pix.x >= p.eyeSize.x) { pix.x -= p.eyeSize.x; rightEye = true; }
+
+    float2 uvG = (pix - p.rectOrigin) / p.rectSize;
+    float2 uvR = uvG;
+    float2 uvB = uvG;
+
+    if (p.caEnabled != 0) {
+        float2 hs = p.eyeSize * 0.5;
+        float2 off = float2(rightEye ? -p.center.x : p.center.x, p.center.y);
+        float2 c = hs * (1.0 + off);                 // مركز العدسة بالبكسل
+        float2 d = pix - c;
+        float r = min(length(d) / hs.x, 1.6);         // 1 = الحافة الأفقية للعدسة
+        float w = pow(r, p.falloff);
+        uvR = (c + d * (1.0 + p.kRed * w) - p.rectOrigin) / p.rectSize;
+        uvB = (c + d * (1.0 + p.kBlue * w) - p.rectOrigin) / p.rectSize;
+    }
+
+    bool inG = inside(uvG), inR = inside(uvR), inB = inside(uvB);
+    if (!inG && !inR && !inB) {
         dst.write(half4(0.0h, 0.0h, 0.0h, 1.0h), gid);
         return;
     }
 
-    half4 c = src.sample(s, uv);
+    // كل لون يُقرأ من مكانه المصحح؛ خارج الصورة = أسود (بدون تمطيط الحواف)
+    half4 c = half4(0.0h, 0.0h, 0.0h, 1.0h);
+    if (inG) c.g = src.sample(s, uvG).g;
+    if (inR) c.r = src.sample(s, uvR).r;
+    if (inB) c.b = src.sample(s, uvB).b;
 
-    if (p.caEnabled != 0) {
-        // مسافة شعاعية مصححة حسب نسبة العرض للارتفاع: 0 في المركز و 1 في الزاوية
-        float aspect = p.rectSize.x / p.rectSize.y;
-        float2 d = uv - 0.5;
-        float r = length(float2(d.x * aspect, d.y)) / length(float2(0.5 * aspect, 0.5));
-        float w = pow(saturate(r), p.falloff);
-        float2 uvR = 0.5 + d * (1.0 + p.kRed * w);
-        float2 uvB = 0.5 + d * (1.0 + p.kBlue * w);
-        c.r = src.sample(s, uvR).r;
-        c.b = src.sample(s, uvB).b;
-    }
-
-    if (p.sharpen > 0.001) {
+    if (p.sharpen > 0.001 && inG) {
         float2 texel = 1.0 / float2(src.get_width(), src.get_height());
-        half3 n = src.sample(s, uv + float2(texel.x, 0)).rgb
-                + src.sample(s, uv - float2(texel.x, 0)).rgb
-                + src.sample(s, uv + float2(0, texel.y)).rgb
-                + src.sample(s, uv - float2(0, texel.y)).rgb;
-        half3 base = src.sample(s, uv).rgb;
+        half3 n = src.sample(s, uvG + float2(texel.x, 0)).rgb
+                + src.sample(s, uvG - float2(texel.x, 0)).rgb
+                + src.sample(s, uvG + float2(0, texel.y)).rgb
+                + src.sample(s, uvG - float2(0, texel.y)).rgb;
+        half3 base = src.sample(s, uvG).rgb;
         c.rgb += half(p.sharpen) * (base - n * 0.25h);
     }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// وضع نظارات XR: الأجهزة المتصلة + تصحيح الانحراف اللوني الشعاعي + حجم الشاشة.
+/// وضع نظارات XR: الأجهزة المتصلة + تصحيح الانحراف اللوني الجانبي + حجم الشاشة.
 struct XRView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var engine: StreamEngine
@@ -12,8 +12,8 @@ struct XRView: View {
                 DevicesList()
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("تصحيح الانحراف اللوني الشعاعي").font(.headline)
-                    Text("عدسات النظارة تكبّر الأحمر والأزرق بنسب مختلفة، فتظهر حواف ملوّنة على أطراف الشاشة. التطبيق يعكس هذا التشوّه لكل لون قبل الإرسال، فتوصل الصورة نظيفة لعينك.")
+                    Text("تصحيح الانحراف اللوني الجانبي").font(.headline)
+                    Text("عدسة النظارة بتصغّر الأحمر (بيرجع لجوّا) وبتكبّر الأزرق (بيطلع لبرّا)، والفرق صفر بالنص وبيكبر بسرعة نحو الحواف. التطبيق بيبعت كل لون معكوس هالتشوّه، فبتوصل الصورة نظيفة لعينك.")
                         .font(.footnote).foregroundStyle(Theme.sub)
 
                     CAPreview(red: settings.value.caRed, blue: settings.value.caBlue)
@@ -30,9 +30,27 @@ struct XRView: View {
 
                     VStack(spacing: 14) {
                         Toggle("تفعيل التصحيح", isOn: $settings.value.caEnabled).tint(Theme.cyan)
-                        slider("القناة الحمراء (الأطراف)", value: $settings.value.caRed, range: -6...6, step: 0.25, color: Theme.rose, format: "%+.2f%%")
-                        slider("القناة الزرقاء (الأطراف)", value: $settings.value.caBlue, range: -6...6, step: 0.25, color: Color(hex: 0x7AA8FF), format: "%+.2f%%")
-                        slider("قوة التصحيح نحو الحواف", value: $settings.value.caFalloff, range: 1...3, step: 0.1, color: Theme.text, format: "×%.1f")
+
+                        Button {
+                            settings.value.caEnabled = true
+                            settings.value.caRed = Self.beastPreset.red
+                            settings.value.caBlue = Self.beastPreset.blue
+                            settings.value.caFalloff = Self.beastPreset.falloff
+                            settings.value.caCenterX = 0
+                            settings.value.caCenterY = 0
+                        } label: {
+                            Label("ابدأ من قيم Beast XR (من تحليل الصور)", systemImage: "wand.and.stars")
+                                .font(.subheadline.bold())
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(Theme.cyan)
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.cyan.opacity(0.6)))
+                        }
+
+                        slider("الأحمر عند الحواف (+ يكبّره)", value: $settings.value.caRed, range: -2...2, step: 0.02, color: Theme.rose, format: "%+.2f%%")
+                        slider("الأزرق عند الحواف (− يصغّره)", value: $settings.value.caBlue, range: -2...2, step: 0.02, color: Color(hex: 0x7AA8FF), format: "%+.2f%%")
+                        slider("كيف يكبر نحو الحواف", value: $settings.value.caFalloff, range: 0.5...3, step: 0.1, color: Theme.text, format: "×%.1f")
+                        slider("مركز العدسة: يمين/يسار", value: $settings.value.caCenterX, range: -15...15, step: 0.5, color: Theme.lilac, format: "%+.1f%%")
+                        slider("مركز العدسة: فوق/تحت", value: $settings.value.caCenterY, range: -15...15, step: 0.5, color: Theme.lilac, format: "%+.1f%%")
                         slider("حدة الصورة", value: $settings.value.sharpen, range: 0...1, step: 0.05, color: Theme.mint, format: "%.2f")
 
                         HStack(spacing: 8) {
@@ -51,17 +69,34 @@ struct XRView: View {
                             Button("تصفير") {
                                 settings.value.caRed = 0
                                 settings.value.caBlue = 0
-                                settings.value.caFalloff = 2
+                                settings.value.caFalloff = 1.5
+                                settings.value.caCenterX = 0
+                                settings.value.caCenterY = 0
                             }
                             .font(.subheadline)
                             .frame(minWidth: 70, minHeight: 46)
                             .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.borderHi))
                         }
-                        Text(system.externalDisplay == nil
-                             ? "وصّل النظارة بمنفذ USB‑C لتفعيل المعايرة."
-                             : "البس النظارة، وحرّك المنزلقات حتى تصير خطوط الشبكة والدوائر عند الأطراف بيضاء بلا حواف ملوّنة. القيم تُحفظ تلقائيًا.")
+
+                        if system.externalDisplay == nil {
+                            Text("وصّل النظارة بمنفذ USB‑C لتفعيل المعايرة.")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("البس النظارة وشغّل الشبكة، وطّلع على الدوائر عند الأطراف:")
+                                Text("• أزرق على الحافة **الخارجية** للخطوط ← حرّك الأزرق لليسار. على الداخلية ← لليمين.")
+                                Text("• أحمر على الحافة **الداخلية** (جهة النص) ← حرّك الأحمر لليمين. على الخارجية ← لليسار.")
+                                Text("• طرف ألوانه أقوى من التاني ← حرّك «مركز العدسة» نحو الطرف الأنظف.")
+                                Text("• لما تصير الخطوط بيضاء من النص للحواف، خلصت. القيم بتنحفظ لحالها.")
+                            }
                             .font(.caption).foregroundStyle(Theme.muted)
+                        }
+
+                        Text(is3D
+                             ? "وضع 3D شغّال: كل عين إلها تصحيح لحالها، ومركز العدسة بينعكس للعين اليمين. سكّر عين وحدة بالمعايرة لتشوف كل عين لحالها."
+                             : "إذا النظارة فيها وضع 3D (جنبًا إلى جنب) وشغّلته من أزرارها، التطبيق بيبعت الصورة لكل عين لحالها وبيصحح كل عين لحالها تلقائيًا.")
+                            .font(.caption).foregroundStyle(is3D ? Theme.mint : Theme.muted)
                     }
                     .padding(14)
                     .novaCard(radius: 18)
@@ -94,6 +129,16 @@ struct XRView: View {
         .onDisappear { engine.calibrationMode = false }
     }
 
+    /// نقطة بداية من تحليل صور Beast XR: العدسة بتصغّر الأحمر ~0.35% وبتكبّر الأزرق ~0.25% عند الحافة الأفقية،
+    /// والإزاحة صفر بالنص وبتكبر مثل r^2.5 تقريبًا. القياس من ثلاث صور خفّف الحواف الملوّنة 50–80%.
+    static let beastPreset = (red: 0.35, blue: -0.25, falloff: 1.5)
+
+    /// النظارة بوضع 3D: الشاشة الخارجية 32:9 (عينين جنبًا إلى جنب).
+    private var is3D: Bool {
+        guard let d = system.externalDisplay, d.height > 0 else { return false }
+        return Double(d.width) / Double(d.height) > 3.0
+    }
+
     private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double, color: Color, format: String) -> some View {
         VStack(spacing: 4) {
             HStack {
@@ -116,9 +161,9 @@ struct CAPreview: View {
     var body: some View {
         ZStack {
             Color.black
-            grid(.red).scaleEffect(1 + red / 100 * 3)
+            grid(.red).scaleEffect(1 + red / 100 * 8)
             grid(.green)
-            grid(.blue).scaleEffect(1 + blue / 100 * 3)
+            grid(.blue).scaleEffect(1 + blue / 100 * 8)
             RadialGradient(colors: [.clear, .black.opacity(0.5)], center: .center, startRadius: 80, endRadius: 260)
         }
         .compositingGroup()

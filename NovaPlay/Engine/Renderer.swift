@@ -3,16 +3,18 @@ import MetalFX
 import CoreVideo
 import QuartzCore
 
-/// يطابق struct FinalParams في Shaders.metal (40 بايت).
+/// يطابق struct FinalParams في Shaders.metal (56 بايت).
 struct FinalParams {
     var rectOrigin: SIMD2<Float>
     var rectSize: SIMD2<Float>
+    var eyeSize: SIMD2<Float>
+    var center: SIMD2<Float>
     var kRed: Float
     var kBlue: Float
     var falloff: Float
     var sharpen: Float
     var caEnabled: UInt32
-    var pad: Float = 0
+    var sbs: UInt32
 }
 
 struct RenderStats: Equatable {
@@ -130,7 +132,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         guard !srcTextures.isEmpty, framesCopied > 0 else { cb.commit(); return }
 
-        let drawKey = "\(s.caRed)|\(s.caBlue)|\(s.caFalloff)|\(s.sharpen)|\(s.caEnabled)|\(s.upscale)|\(s.screenInches)|\(view.drawableSize)"
+        let calibrating = StreamEngine.shared.calibrationMode
+        let drawKey = "\(s.caRed)|\(s.caBlue)|\(s.caFalloff)|\(s.caCenterX)|\(s.caCenterY)|\(s.sharpen)|\(s.caEnabled)|\(s.upscale)|\(s.screenInches)|\(calibrating)|\(view.drawableSize)"
         let cur = srcTextures[curIndex]
         let prev = srcTextures[1 - curIndex]
         var display = cur
@@ -153,16 +156,21 @@ final class Renderer: NSObject, MTKViewDelegate {
         let out = drawable.texture
         let W = Double(out.width), H = Double(out.height)
 
+        // وضع 3D بالنظارة (جنبًا إلى جنب، 32:9): نفس الصورة لكل عين، وكل عين بتصحيحها
+        let sbs = isExternal && s.externalMode == 0 && W / H > 3.0
+        let eyeW = sbs ? W / 2 : W
+
         // ملاءمة الصورة مع الحفاظ على النسبة
         let aspect = Double(srcW) / Double(srcH)
-        var rw = W, rh = W / aspect
+        var rw = eyeW, rh = eyeW / aspect
         if rh > H { rh = H; rw = H * aspect }
         if isExternal {
-            // النظارة: حجم الشاشة الافتراضية. التلفزيون: هامش للأطراف المقصوصة (Overscan)
-            let k = s.externalMode == 0 ? s.screenScale : (1 - 2 * s.tvOverscan)
+            // النظارة: حجم الشاشة الافتراضية (شبكة المعايرة دائمًا بالحجم الكامل لتغطي العدسة كلها).
+            // التلفزيون: هامش للأطراف المقصوصة (Overscan)
+            let k = s.externalMode == 0 ? (calibrating ? 1.0 : s.screenScale) : (1 - 2 * s.tvOverscan)
             rw *= k; rh *= k
         }
-        let rx = (W - rw) / 2, ry = (H - rh) / 2
+        let rx = (eyeW - rw) / 2, ry = (H - rh) / 2
 
         var sampleTex = display
         upscaleActive = false
@@ -175,11 +183,14 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         var p = FinalParams(rectOrigin: SIMD2(Float(rx), Float(ry)),
                             rectSize: SIMD2(Float(rw), Float(rh)),
+                            eyeSize: SIMD2(Float(eyeW), Float(H)),
+                            center: SIMD2(Float(s.caCenterX / 100), Float(s.caCenterY / 100)),
                             kRed: Float(-s.caRed / 100),
                             kBlue: Float(-s.caBlue / 100),
                             falloff: Float(s.caFalloff),
                             sharpen: Float(s.sharpen),
-                            caEnabled: applyCA ? 1 : 0)
+                            caEnabled: applyCA ? 1 : 0,
+                            sbs: sbs ? 1 : 0)
         if let enc = cb.makeComputeCommandEncoder() {
             enc.setComputePipelineState(finalPSO)
             enc.setTexture(sampleTex, index: 0)

@@ -13,11 +13,15 @@ struct NovaSettings: Codable, Equatable {
     var sharpen: Double = 0.25
     var thermalAware = true
 
-    // نظارات XR: تصحيح الانحراف اللوني الشعاعي (نسبة مئوية لتكبير/تصغير القناة عند الأطراف)
+    // نظارات XR: تصحيح الانحراف اللوني الجانبي.
+    // caRed/caBlue: كم نكبّر (+) أو نصغّر (−) القناة عند الحافة الأفقية للعدسة، كنسبة مئوية.
+    // العدسة تصغّر الأحمر وتكبّر الأزرق، فالقيم الصحيحة عادة: أحمر موجب وأزرق سالب.
     var caEnabled = true
     var caRed: Double = 0
     var caBlue: Double = 0
-    var caFalloff: Double = 2
+    var caFalloff: Double = 1.5      // الإزاحة تكبر مثل r^(1+falloff): 1.5 من تحليل صور Beast XR
+    var caCenterX: Double = 0        // مركز العدسة: إزاحة أفقية % من نصف العرض (تنعكس للعين اليمنى بوضع 3D)
+    var caCenterY: Double = 0        // إزاحة عمودية % من نصف الارتفاع
     var screenInches = 150
     var subtitlesOnGlasses = true
 
