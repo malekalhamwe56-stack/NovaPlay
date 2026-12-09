@@ -1,0 +1,82 @@
+name: NovaPlay
+options:
+  bundleIdPrefix: com.novaplay
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+  developmentLanguage: ar
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    SWIFT_STRICT_CONCURRENCY: minimal
+    NOVA_BUNDLE_ID: com.novaplay.app   # the CI overrides this with the BUNDLE_ID secret
+targets:
+  NovaPlay:
+    type: application
+    platform: iOS
+    sources:
+      - path: NovaPlay
+        excludes:
+          - "Info.plist"
+          - "NovaPlay-Bridging-Header.h"
+          - "NovaPlay.entitlements"
+      - path: Shared
+    dependencies:
+      - target: NovaWidget
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(NOVA_BUNDLE_ID)
+        CODE_SIGN_ENTITLEMENTS: NovaPlay/NovaPlay.entitlements
+        PRODUCT_NAME: NovaPlay
+        INFOPLIST_FILE: NovaPlay/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        ENABLE_PREVIEWS: YES
+        MTL_FAST_MATH: YES
+        SWIFT_OBJC_BRIDGING_HEADER: NovaPlay/NovaPlay-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/chiaki/include
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/chiaki/out/ios
+        OTHER_LDFLAGS: "-lnovachiaki -framework SystemConfiguration -framework CoreFoundation -framework Security"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    preBuildScripts:
+      - name: Check PS5 library
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ ! -f "$SRCROOT/chiaki/out/ios/libnovachiaki.a" ]; then
+            echo "error: PS5 library missing. Run ./chiaki/build-ios.sh once (see README)."
+            exit 1
+          fi
+    scheme: {}
+
+  NovaWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NovaWidget
+        excludes:
+          - "Info.plist"
+          - "NovaWidget.entitlements"
+      - path: Shared
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: AppIntents.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(NOVA_BUNDLE_ID).widget
+        PRODUCT_NAME: NovaWidget
+        INFOPLIST_FILE: NovaWidget/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: NovaWidget/NovaWidget.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES

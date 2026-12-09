@@ -1,0 +1,15 @@
+*.xcodeproj/
+DerivedData/
+build/
+*.p8
+*.ipa
+*.xcarchive
+.DS_Store
+xcuserdata/
+chiaki/vendor/
+chiaki/gen/
+chiaki/.venv/
+chiaki/build-*/
+chiaki/out/
+NovaPlay/Resources/cacert.pem
+NovaPlay.zip

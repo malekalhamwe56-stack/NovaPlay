@@ -1,0 +1,316 @@
+import MetalKit
+import MetalFX
+import CoreVideo
+import QuartzCore
+
+/// يطابق struct FinalParams في Shaders.metal (40 بايت).
+struct FinalParams {
+    var rectOrigin: SIMD2<Float>
+    var rectSize: SIMD2<Float>
+    var kRed: Float
+    var kBlue: Float
+    var falloff: Float
+    var sharpen: Float
+    var caEnabled: UInt32
+    var pad: Float = 0
+}
+
+struct RenderStats: Equatable {
+    var displayFPS: Double = 0
+    var sourceFPS: Double = 0
+    var inputSize = CGSize.zero
+    var outputSize = CGSize.zero
+    var gpuMs: Double = 0
+    var isExternal = false
+    var frameGenActive = false
+    var upscaleActive = false
+}
+
+/// خط المعالجة الكامل على كرت الشاشة:
+/// فريم المصدر ← (توليد فريم وسطي) ← ترقية MetalFX ← تصحيح لوني شعاعي + حدة ← الشاشة.
+final class Renderer: NSObject, MTKViewDelegate {
+    let isExternal: Bool
+    let device: MTLDevice
+    private let queue: MTLCommandQueue
+    private var textureCache: CVMetalTextureCache?
+
+    private let finalPSO: MTLComputePipelineState
+    private let lumaPSO: MTLComputePipelineState
+    private let motionPSO: MTLComputePipelineState
+    private let interpPSO: MTLComputePipelineState
+
+    // يكتب فيه خيط الفيديو، ويقرأ منه خيط الرسم
+    private let lock = NSLock()
+    private var pending: CVPixelBuffer?
+    private var receivedCount = 0
+    private var gpuAccum: Double = 0
+    private var gpuSamples = 0
+
+    // موارد بحجم المصدر
+    private var srcW = 0, srcH = 0
+    private var srcTextures: [MTLTexture] = []
+    private var lumaTextures: [MTLTexture] = []
+    private var motionTex: MTLTexture?
+    private var midTex: MTLTexture?
+    private var curIndex = 0
+    private var framesCopied = 0
+    private var showRealNext = false
+    private var lastDrawKey = ""
+
+    // MetalFX
+    private var scaler: MTLFXSpatialScaler?
+    private var scalerOut: MTLTexture?
+    private var scalerKey = ""
+
+    // إحصائيات
+    private var presented = 0
+    private var lastStatTime = CACurrentMediaTime()
+    private var lastOutput = CGSize.zero
+    private var frameGenActive = false
+    private var upscaleActive = false
+
+    init?(isExternal: Bool) {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let lib = device.makeDefaultLibrary() else { return nil }
+        func pso(_ name: String) -> MTLComputePipelineState? {
+            guard let f = lib.makeFunction(name: name) else { return nil }
+            return try? device.makeComputePipelineState(function: f)
+        }
+        guard let f = pso("finalPass"), let l = pso("lumaDown"),
+              let m = pso("motionSearch"), let i = pso("interpolateFrames") else { return nil }
+        self.isExternal = isExternal
+        self.device = device
+        self.queue = queue
+        self.finalPSO = f; self.lumaPSO = l; self.motionPSO = m; self.interpPSO = i
+        super.init()
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
+    }
+
+    /// يُستدعى من خيط المصدر لكل فريم جديد.
+    func enqueue(_ pb: CVPixelBuffer) {
+        lock.lock()
+        pending = pb
+        receivedCount += 1
+        lock.unlock()
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        lastDrawKey = ""
+    }
+
+    func draw(in view: MTKView) {
+        updateStats()
+        let s = AppSettings.shared.current
+        let limited = s.thermalAware && SystemMonitor.shared.isThermallyLimited
+        let frameGen = s.frameGen && !limited
+        let upscale = s.upscale && !limited
+        // التصحيح اللوني للنظارة فقط؛ التلفزيون لا يحتاجه
+        let applyCA = s.caEnabled && ((isExternal && s.externalMode == 0) || StreamEngine.shared.calibrationMode)
+
+        lock.lock()
+        let pb = pending
+        pending = nil
+        lock.unlock()
+
+        guard let cb = queue.makeCommandBuffer() else { return }
+
+        var newFrame = false
+        var cvRef: CVMetalTexture?
+        if let pb {
+            let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+            if w != srcW || h != srcH { allocate(w: w, h: h) }
+            if let tex = makeTexture(pb, &cvRef), let blit = cb.makeBlitCommandEncoder() {
+                curIndex = 1 - curIndex
+                blit.copy(from: tex, to: srcTextures[curIndex])
+                blit.endEncoding()
+                framesCopied += 1
+                newFrame = true
+            }
+        }
+        guard !srcTextures.isEmpty, framesCopied > 0 else { cb.commit(); return }
+
+        let drawKey = "\(s.caRed)|\(s.caBlue)|\(s.caFalloff)|\(s.sharpen)|\(s.caEnabled)|\(s.upscale)|\(s.screenInches)|\(view.drawableSize)"
+        let cur = srcTextures[curIndex]
+        let prev = srcTextures[1 - curIndex]
+        var display = cur
+
+        if newFrame && frameGen && framesCopied >= 2, let mid = midTex {
+            encodeInterpolation(cb, prev: prev, cur: cur, into: mid)
+            display = mid
+            showRealNext = true
+        } else if showRealNext {
+            showRealNext = false
+        } else if !newFrame && drawKey == lastDrawKey {
+            // لا جديد: لا نعيد الرسم لتوفير البطارية
+            cb.commit()
+            return
+        }
+        frameGenActive = frameGen
+        lastDrawKey = drawKey
+
+        guard let drawable = view.currentDrawable else { cb.commit(); return }
+        let out = drawable.texture
+        let W = Double(out.width), H = Double(out.height)
+
+        // ملاءمة الصورة مع الحفاظ على النسبة
+        let aspect = Double(srcW) / Double(srcH)
+        var rw = W, rh = W / aspect
+        if rh > H { rh = H; rw = H * aspect }
+        if isExternal {
+            // النظارة: حجم الشاشة الافتراضية. التلفزيون: هامش للأطراف المقصوصة (Overscan)
+            let k = s.externalMode == 0 ? s.screenScale : (1 - 2 * s.tvOverscan)
+            rw *= k; rh *= k
+        }
+        let rx = (W - rw) / 2, ry = (H - rh) / 2
+
+        var sampleTex = display
+        upscaleActive = false
+        let outW = Int(rw.rounded()), outH = Int(rh.rounded())
+        if upscale, outW > srcW, outH > srcH, let up = encodeUpscale(cb, input: display, outW: outW, outH: outH) {
+            sampleTex = up
+            upscaleActive = true
+        }
+        lastOutput = CGSize(width: outW, height: outH)
+
+        var p = FinalParams(rectOrigin: SIMD2(Float(rx), Float(ry)),
+                            rectSize: SIMD2(Float(rw), Float(rh)),
+                            kRed: Float(-s.caRed / 100),
+                            kBlue: Float(-s.caBlue / 100),
+                            falloff: Float(s.caFalloff),
+                            sharpen: Float(s.sharpen),
+                            caEnabled: applyCA ? 1 : 0)
+        if let enc = cb.makeComputeCommandEncoder() {
+            enc.setComputePipelineState(finalPSO)
+            enc.setTexture(sampleTex, index: 0)
+            enc.setTexture(out, index: 1)
+            enc.setBytes(&p, length: MemoryLayout<FinalParams>.stride, index: 0)
+            dispatch(enc, finalPSO, out.width, out.height)
+            enc.endEncoding()
+        }
+
+        cb.addCompletedHandler { [weak self] buffer in
+            _ = cvRef // يبقى فريم المصدر حيًا حتى ينتهي كرت الشاشة
+            let ms = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
+            guard let self, ms > 0 else { return }
+            self.lock.lock(); self.gpuAccum += ms; self.gpuSamples += 1; self.lock.unlock()
+        }
+        cb.present(drawable)
+        cb.commit()
+        presented += 1
+    }
+
+    // MARK: - المراحل
+
+    private func encodeInterpolation(_ cb: MTLCommandBuffer, prev: MTLTexture, cur: MTLTexture, into mid: MTLTexture) {
+        guard lumaTextures.count == 2, let motion = motionTex, let enc = cb.makeComputeCommandEncoder() else { return }
+        let lw = lumaTextures[0].width, lh = lumaTextures[0].height
+
+        enc.setComputePipelineState(lumaPSO)
+        enc.setTexture(prev, index: 0); enc.setTexture(lumaTextures[0], index: 1)
+        dispatch(enc, lumaPSO, lw, lh)
+        enc.setTexture(cur, index: 0); enc.setTexture(lumaTextures[1], index: 1)
+        dispatch(enc, lumaPSO, lw, lh)
+
+        enc.setComputePipelineState(motionPSO)
+        enc.setTexture(lumaTextures[0], index: 0)
+        enc.setTexture(lumaTextures[1], index: 1)
+        enc.setTexture(motion, index: 2)
+        dispatch(enc, motionPSO, motion.width, motion.height, tg: 8)
+
+        enc.setComputePipelineState(interpPSO)
+        enc.setTexture(prev, index: 0)
+        enc.setTexture(cur, index: 1)
+        enc.setTexture(motion, index: 2)
+        enc.setTexture(mid, index: 3)
+        var scale = Float(srcW) / Float(lw)
+        enc.setBytes(&scale, length: MemoryLayout<Float>.size, index: 0)
+        dispatch(enc, interpPSO, srcW, srcH)
+        enc.endEncoding()
+    }
+
+    private func encodeUpscale(_ cb: MTLCommandBuffer, input: MTLTexture, outW: Int, outH: Int) -> MTLTexture? {
+        let key = "\(input.width)x\(input.height)>\(outW)x\(outH)"
+        if key != scalerKey {
+            scalerKey = key
+            scaler = nil; scalerOut = nil
+            let d = MTLFXSpatialScalerDescriptor()
+            d.inputWidth = input.width
+            d.inputHeight = input.height
+            d.outputWidth = outW
+            d.outputHeight = outH
+            d.colorTextureFormat = input.pixelFormat
+            d.outputTextureFormat = .bgra8Unorm
+            d.colorProcessingMode = .perceptual
+            guard let sc = d.makeSpatialScaler(device: device) else { return nil }
+            let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: outW, height: outH, mipmapped: false)
+            td.usage = sc.outputTextureUsage.union(.shaderRead)
+            td.storageMode = .private
+            scalerOut = device.makeTexture(descriptor: td)
+            scaler = sc
+        }
+        guard let sc = scaler, let outTex = scalerOut else { return nil }
+        sc.colorTexture = input
+        sc.outputTexture = outTex
+        sc.inputContentWidth = input.width
+        sc.inputContentHeight = input.height
+        sc.encode(commandBuffer: cb)
+        return outTex
+    }
+
+    // MARK: - أدوات
+
+    private func allocate(w: Int, h: Int) {
+        srcW = w; srcH = h
+        framesCopied = 0
+        showRealNext = false
+        scalerKey = ""
+        func tex(_ fmt: MTLPixelFormat, _ tw: Int, _ th: Int) -> MTLTexture? {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: fmt, width: max(tw, 1), height: max(th, 1), mipmapped: false)
+            d.usage = [.shaderRead, .shaderWrite]
+            d.storageMode = .private
+            return device.makeTexture(descriptor: d)
+        }
+        srcTextures = [tex(.bgra8Unorm, w, h), tex(.bgra8Unorm, w, h)].compactMap { $0 }
+        midTex = tex(.bgra8Unorm, w, h)
+        let lw = max(w / 4, 8), lh = max(h / 4, 8)
+        lumaTextures = [tex(.r16Float, lw, lh), tex(.r16Float, lw, lh)].compactMap { $0 }
+        motionTex = tex(.rgba16Float, (lw + 7) / 8, (lh + 7) / 8)
+    }
+
+    private func makeTexture(_ pb: CVPixelBuffer, _ ref: inout CVMetalTexture?) -> MTLTexture? {
+        guard let cache = textureCache else { return nil }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        let status = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, pb, nil, .bgra8Unorm, w, h, 0, &ref)
+        guard status == kCVReturnSuccess, let cvTex = ref else { return nil }
+        return CVMetalTextureGetTexture(cvTex)
+    }
+
+    private func dispatch(_ enc: MTLComputeCommandEncoder, _ pso: MTLComputePipelineState, _ w: Int, _ h: Int, tg: Int = 16) {
+        let side = min(tg, Int(Double(pso.maxTotalThreadsPerThreadgroup).squareRoot()))
+        enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1),
+                            threadsPerThreadgroup: MTLSize(width: side, height: side, depth: 1))
+    }
+
+    private func updateStats() {
+        let now = CACurrentMediaTime()
+        let dt = now - lastStatTime
+        guard dt >= 1 else { return }
+        lock.lock()
+        let rec = receivedCount; receivedCount = 0
+        let gpu = gpuSamples > 0 ? gpuAccum / Double(gpuSamples) : 0
+        gpuAccum = 0; gpuSamples = 0
+        lock.unlock()
+        let stats = RenderStats(displayFPS: Double(presented) / dt,
+                                sourceFPS: Double(rec) / dt,
+                                inputSize: CGSize(width: srcW, height: srcH),
+                                outputSize: lastOutput,
+                                gpuMs: gpu,
+                                isExternal: isExternal,
+                                frameGenActive: frameGenActive,
+                                upscaleActive: upscaleActive)
+        presented = 0
+        lastStatTime = now
+        StreamEngine.shared.report(stats)
+    }
+}

@@ -1,0 +1,139 @@
+import SwiftUI
+
+/// وضع نظارات XR: الأجهزة المتصلة + تصحيح الانحراف اللوني الشعاعي + حجم الشاشة.
+struct XRView: View {
+    @EnvironmentObject var settings: AppSettings
+    @EnvironmentObject var engine: StreamEngine
+    @EnvironmentObject var system: SystemMonitor
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                DevicesList()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("تصحيح الانحراف اللوني الشعاعي").font(.headline)
+                    Text("عدسات النظارة تكبّر الأحمر والأزرق بنسب مختلفة، فتظهر حواف ملوّنة على أطراف الشاشة. التطبيق يعكس هذا التشوّه لكل لون قبل الإرسال، فتوصل الصورة نظيفة لعينك.")
+                        .font(.footnote).foregroundStyle(Theme.sub)
+
+                    CAPreview(red: settings.value.caRed, blue: settings.value.caBlue)
+                        .frame(height: 200)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .overlay(alignment: .topLeading) {
+                            Text("هذا ما يُرسل للنظارة (مكبّر للتوضيح)")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(.black.opacity(0.7), in: Capsule())
+                                .padding(10)
+                        }
+                        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.borderHi))
+
+                    VStack(spacing: 14) {
+                        Toggle("تفعيل التصحيح", isOn: $settings.value.caEnabled).tint(Theme.cyan)
+                        slider("القناة الحمراء (الأطراف)", value: $settings.value.caRed, range: -6...6, step: 0.25, color: Theme.rose, format: "%+.2f%%")
+                        slider("القناة الزرقاء (الأطراف)", value: $settings.value.caBlue, range: -6...6, step: 0.25, color: Color(hex: 0x7AA8FF), format: "%+.2f%%")
+                        slider("قوة التصحيح نحو الحواف", value: $settings.value.caFalloff, range: 1...3, step: 0.1, color: Theme.text, format: "×%.1f")
+                        slider("حدة الصورة", value: $settings.value.sharpen, range: 0...1, step: 0.05, color: Theme.mint, format: "%.2f")
+
+                        HStack(spacing: 8) {
+                            Button {
+                                engine.calibrationMode.toggle()
+                            } label: {
+                                Text(engine.calibrationMode ? "إيقاف شبكة المعايرة" : "اعرض شبكة المعايرة على النظارة")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.bg)
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .background(Theme.brandGradient, in: RoundedRectangle(cornerRadius: 14))
+                            }
+                            .disabled(system.externalDisplay == nil)
+                            .opacity(system.externalDisplay == nil ? 0.5 : 1)
+
+                            Button("تصفير") {
+                                settings.value.caRed = 0
+                                settings.value.caBlue = 0
+                                settings.value.caFalloff = 2
+                            }
+                            .font(.subheadline)
+                            .frame(minWidth: 70, minHeight: 46)
+                            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.borderHi))
+                        }
+                        Text(system.externalDisplay == nil
+                             ? "وصّل النظارة بمنفذ USB‑C لتفعيل المعايرة."
+                             : "البس النظارة، وحرّك المنزلقات حتى تصير خطوط الشبكة والدوائر عند الأطراف بيضاء بلا حواف ملوّنة. القيم تُحفظ تلقائيًا.")
+                            .font(.caption).foregroundStyle(Theme.muted)
+                    }
+                    .padding(14)
+                    .novaCard(radius: 18)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("حجم الشاشة الافتراضية").font(.headline)
+                    Picker("الحجم", selection: $settings.value.screenInches) {
+                        ForEach([80, 120, 150, 200], id: \.self) { Text("\($0)″").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Toggle("الترجمة العربية داخل النظارة", isOn: $settings.value.subtitlesOnGlasses)
+                        .tint(Theme.cyan)
+                        .padding(.top, 4)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("ملاحظة").font(.subheadline.bold())
+                    Text("تثبيت الشاشة في المكان (3DoF) وتعتيم العدسات يتحكم فيهما من أزرار النظارة نفسها. التطبيق يرسل الصورة بدقة شاشة النظارة الكاملة وبأعلى معدل تحديث تدعمه.")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .novaCard(radius: 18)
+            }
+            .padding(20)
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationTitle("وضع نظارات XR")
+        .onDisappear { engine.calibrationMode = false }
+    }
+
+    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double, color: Color, format: String) -> some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text(title).font(.footnote.weight(.semibold)).foregroundStyle(color)
+                Spacer()
+                Text(String(format: format, value.wrappedValue))
+                    .font(.footnote).monospacedDigit().foregroundStyle(Theme.sub)
+                    .environment(\.layoutDirection, .leftToRight)
+            }
+            Slider(value: value, in: range, step: step).tint(color)
+        }
+    }
+}
+
+/// معاينة: ثلاث طبقات (أحمر، أخضر، أزرق) تُجمع بالضوء — عند التطابق تظهر بيضاء.
+struct CAPreview: View {
+    var red: Double
+    var blue: Double
+
+    var body: some View {
+        ZStack {
+            Color.black
+            grid(.red).scaleEffect(1 + red / 100 * 3)
+            grid(.green)
+            grid(.blue).scaleEffect(1 + blue / 100 * 3)
+            RadialGradient(colors: [.clear, .black.opacity(0.5)], center: .center, startRadius: 80, endRadius: 260)
+        }
+        .compositingGroup()
+    }
+
+    private func grid(_ color: Color) -> some View {
+        Canvas { ctx, size in
+            var p = Path()
+            let step: CGFloat = 28
+            var x = (size.width.truncatingRemainder(dividingBy: step)) / 2
+            while x <= size.width { p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: size.height)); x += step }
+            var y = (size.height.truncatingRemainder(dividingBy: step)) / 2
+            while y <= size.height { p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: size.width, y: y)); y += step }
+            ctx.stroke(p, with: .color(color), lineWidth: 2)
+        }
+        .blendMode(.plusLighter)
+    }
+}
