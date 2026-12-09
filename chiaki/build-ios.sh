@@ -56,9 +56,10 @@ xcrun libtool -static -no_warning_for_no_symbols -o "$OUT/libnovachiaki.a" "${LI
 
 echo "==> Checking the library"
 lipo -info "$OUT/libnovachiaki.a"
+nm -g "$OUT/libnovachiaki.a" > "$B/symbols.txt" 2>/dev/null || true
 for sym in _nova_lib_init _chiaki_session_init _curl_easy_init _mbedtls_ssl_setup _json_tokener_parse \
            _upnpDiscover _event_base_new _opus_encoder_create; do
-  nm -g "$OUT/libnovachiaki.a" 2>/dev/null | grep -q " T $sym\$" || { echo "error: $sym missing from library" >&2; exit 1; }
+  grep -q " T $sym\$" "$B/symbols.txt" || { echo "error: $sym missing from library" >&2; exit 1; }
 done
 if [ ! -s ../NovaPlay/Resources/cacert.pem ]; then
   echo "warning: NovaPlay/Resources/cacert.pem is missing — internet play via PSN servers will not work" >&2
