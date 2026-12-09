@@ -52,9 +52,9 @@ jobs:
           command -v cmake >/dev/null || brew install cmake
           xcodegen --version; cmake --version | head -1
 
-      - name: Cache PS5 library
+      - name: Restore PS5 library
         id: chiaki-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             chiaki/out/ios
@@ -62,8 +62,18 @@ jobs:
           key: chiaki-ios-v1-${{ hashFiles('chiaki/**') }}
 
       - name: Build PS5 Remote Play library (chiaki-ng, arm64)
-        if: steps.chiaki-cache.outputs.cache-hit != 'true' || hashFiles('NovaPlay/Resources/cacert.pem') == ''
+        if: steps.chiaki-cache.outputs.cache-hit != 'true'
         run: ./chiaki/build-ios.sh
+
+      # Saved right away, so a later failing step doesn't force a rebuild next time
+      - name: Save PS5 library
+        if: steps.chiaki-cache.outputs.cache-hit != 'true' && hashFiles('NovaPlay/Resources/cacert.pem') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            chiaki/out/ios
+            NovaPlay/Resources/cacert.pem
+          key: chiaki-ios-v1-${{ hashFiles('chiaki/**') }}
 
       - name: Generate Xcode project
         run: xcodegen generate
