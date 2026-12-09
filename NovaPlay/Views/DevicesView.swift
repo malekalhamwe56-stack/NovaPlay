@@ -52,15 +52,25 @@ struct DevicesView: View {
                                 Text("\(c.host) · \(c.statusText)").font(.caption).foregroundStyle(Theme.muted)
                             }
                             Spacer()
-                            Button("ربط") { pairingTarget = c }
-                                .font(.subheadline.bold())
-                                .foregroundStyle(Theme.bg)
-                                .frame(width: 70, height: 40)
-                                .background(Theme.mint, in: RoundedRectangle(cornerRadius: 12))
-                                .disabled(!c.awake)
+                            if paired.paired(mac: c.mac) != nil {
+                                Text("مربوط ✓")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.mint)
+                            } else {
+                                Button("ربط") { pairingTarget = c }
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.bg)
+                                    .frame(width: 70, height: 40)
+                                    .background(Theme.mint, in: RoundedRectangle(cornerRadius: 12))
+                                    .disabled(!c.awake)
+                            }
                         }
                         .padding(12)
                         .novaCard(radius: 16)
+                        if paired.paired(mac: c.mac) != nil {
+                            Text("هذا الجهاز مربوط من قبل، وتم تحديث عنوانه إلى \(c.host). العب عليه من القائمة تحت.")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                        }
                         if !c.awake {
                             Text("شغّل الجهاز أولًا لإتمام الربط (بعد الربط يمكن إيقاظه من التطبيق).")
                                 .font(.caption).foregroundStyle(Theme.muted)

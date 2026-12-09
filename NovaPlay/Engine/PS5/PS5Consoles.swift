@@ -45,6 +45,22 @@ final class PairedConsoles: ObservableObject {
         save()
     }
 
+    /// MAC normalized for comparing ("AA:BB:..." from pairing vs "AABB..." from discovery).
+    static func macKey(_ mac: String) -> String { mac.uppercased().filter(\.isHexDigit) }
+
+    /// The paired console with this MAC, if any.
+    func paired(mac: String) -> PairedConsole? {
+        let key = Self.macKey(mac)
+        guard !key.isEmpty else { return nil }
+        return list.first { !$0.psnOnly && Self.macKey($0.mac) == key }
+    }
+
+    /// إذا وُجد جهاز مربوط بعنوان جديد (تغيّرت الشبكة أو أعطاه الراوتر عنوانًا آخر) يحدّث عنوانه.
+    func refreshHost(mac: String, host: String) {
+        guard let c = paired(mac: mac), c.host != host else { return }
+        updateHost(c, host: host)
+    }
+
     func updateHost(_ c: PairedConsole, host: String) {
         guard let i = list.firstIndex(where: { $0.id == c.id }) else { return }
         list[i].host = host

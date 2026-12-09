@@ -32,7 +32,10 @@ final class PS5Discovery: ObservableObject {
         lastError = nil
         Self.query(host: host) { [weak self] c in
             self?.searching = false
-            if let c { self?.console = c } else {
+            if let c {
+                self?.console = c
+                PairedConsoles.shared.refreshHost(mac: c.mac, host: c.host)
+            } else {
                 self?.lastError = "لا يوجد رد. تأكد من العنوان، وأن الجهاز والآيفون على نفس الشبكة، وأن التشغيل عن بعد مفعّل."
             }
         }
