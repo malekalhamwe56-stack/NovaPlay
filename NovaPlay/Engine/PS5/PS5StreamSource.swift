@@ -428,6 +428,7 @@ final class PS5StreamSource: StreamSource {
         sessionQueue.async { [weak self] in
             let started = nova_session_start(s)
             ConnectionLog.add("session_start: \(started) \(PS5Library.errorText(started))")
+            if isPSN { ConnectionLog.add("tls: chains verified by iOS = \(nova_tls_system_trust_count())") }
             guard started != 0, self?.stopped == false else { return }
             DispatchQueue.main.async {
                 PS5Link.shared.state = .failed(isPSN

@@ -12,6 +12,11 @@
 
 #include <curl/curl.h>
 #include <opus/opus.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
+#ifdef __APPLE__
+#include <Security/Security.h>
+#endif
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -34,12 +39,113 @@ void nova_set_ca_file(const char *path)
     strncpy(g_ca_file, path, sizeof(g_ca_file) - 1);
 }
 
+// ───────────── TLS: servers that send an incomplete certificate chain ─────────────
+// Some of Sony's push-notification servers send only their own certificate, without the
+// intermediate CA. mbedtls only knows the roots in cacert.pem, so it cannot build the chain
+// (chiaki-ng repairs this through AIA, but only with OpenSSL). When that happens we ask iOS:
+// its trust evaluation completes missing intermediates itself and checks against the system
+// roots. Only the "not trusted" verdict is replaced; the hostname, expiry and every other
+// check stay with mbedtls, and the connection is still refused if iOS does not trust it.
+
+typedef int (*NovaVerifyFn)(void *, mbedtls_x509_crt *, int, uint32_t *);
+static NovaVerifyFn g_curl_verify = NULL;
+static __thread bool t_chain_untrusted = false;
+static atomic_int g_system_trust_used;
+
+static bool nova_system_trusts(const mbedtls_x509_crt *leaf)
+{
+#ifdef __APPLE__
+    CFMutableArrayRef certs = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    if(!certs)
+        return false;
+    for(const mbedtls_x509_crt *c = leaf; c && c->raw.p && c->raw.len; c = c->next)
+    {
+        CFDataRef der = CFDataCreate(NULL, c->raw.p, (CFIndex)c->raw.len);
+        if(!der)
+            continue;
+        SecCertificateRef cert = SecCertificateCreateWithData(NULL, der);
+        CFRelease(der);
+        if(cert)
+        {
+            CFArrayAppendValue(certs, cert);
+            CFRelease(cert);
+        }
+    }
+    bool ok = false;
+    if(CFArrayGetCount(certs) > 0)
+    {
+        SecPolicyRef policy = SecPolicyCreateSSL(true, NULL);   // server auth; mbedtls checks the name
+        SecTrustRef trust = NULL;
+        if(policy && SecTrustCreateWithCertificates(certs, policy, &trust) == errSecSuccess && trust)
+        {
+            SecTrustSetNetworkFetchAllowed(trust, true);       // fetch the missing intermediate
+            CFErrorRef err = NULL;
+            ok = SecTrustEvaluateWithError(trust, &err);
+            if(err)
+                CFRelease(err);
+        }
+        if(trust)
+            CFRelease(trust);
+        if(policy)
+            CFRelease(policy);
+    }
+    CFRelease(certs);
+    return ok;
+#else
+    (void)leaf;
+    return false;
+#endif
+}
+
+// mbedtls calls this for every certificate of the chain it built, top first, the server's own
+// certificate (depth 0) last.
+static int nova_verify_cb(void *p, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+    if(*flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED)
+    {
+        t_chain_untrusted = true;
+        *flags &= ~(uint32_t)MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+    }
+    if(depth == 0)
+    {
+        if(t_chain_untrusted)
+        {
+            if(nova_system_trusts(crt))
+                atomic_fetch_add(&g_system_trust_used, 1);
+            else
+                *flags |= MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+        }
+        t_chain_untrusted = false;
+    }
+    // curl's own callback: honours VERIFYPEER/VERIFYHOST and reports errors
+    return g_curl_verify ? g_curl_verify(p, crt, depth, flags) : 0;
+}
+
+static CURLcode nova_ssl_ctx_cb(CURL *curl, void *ssl_ctx, void *user)
+{
+    (void)curl; (void)user;
+    mbedtls_ssl_config *conf = ssl_ctx;
+    if(conf && conf->f_vrfy && conf->f_vrfy != nova_verify_cb)
+    {
+        g_curl_verify = conf->f_vrfy;
+        mbedtls_ssl_conf_verify(conf, nova_verify_cb, conf->p_vrfy);
+    }
+    return CURLE_OK;
+}
+
+int nova_tls_system_trust_count(void)
+{
+    return atomic_load(&g_system_trust_used);
+}
+
 // Every curl handle in chiaki's PSN code is created through this (see nova_curl_hooks.h)
 CURL *nova_curl_easy_init(void)
 {
     CURL *c = curl_easy_init();
     if(c && g_ca_file[0])
         curl_easy_setopt(c, CURLOPT_CAINFO, g_ca_file);
+    if(c)
+        curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, nova_ssl_ctx_cb);
     return c;
 }
 

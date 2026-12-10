@@ -106,6 +106,9 @@ int nova_session_request_idr(NovaSession *session);
 int nova_session_go_home(NovaSession *session);
 int nova_session_goto_bed(NovaSession *session);
 /// Cancels a PSN connection attempt that is still running inside nova_session_start.
+/// How many TLS chains mbedtls could not complete and iOS verified instead (diagnostics).
+int nova_tls_system_trust_count(void);
+
 void nova_session_cancel(NovaSession *session);
 
 // Console keyboard
