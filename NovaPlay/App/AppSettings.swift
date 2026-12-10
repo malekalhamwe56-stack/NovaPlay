@@ -1,5 +1,27 @@
 import Foundation
 import Combine
+import CoreGraphics
+
+/// مستطيل بنسب من صورة اللعبة (0…1)، الأصل أعلى اليسار.
+struct NormRect: Codable, Equatable {
+    var x: Double, y: Double, w: Double, h: Double
+
+    static let bottom = NormRect(x: 0.05, y: 0.62, w: 0.9, h: 0.38)
+    static let full = NormRect(x: 0, y: 0, w: 1, h: 1)
+
+    var cg: CGRect { CGRect(x: x, y: y, width: w, height: h) }
+
+    /// يبقي المستطيل داخل الصورة وبحجم معقول.
+    func clamped() -> NormRect {
+        let cw = min(max(w, 0.08), 1), ch = min(max(h, 0.06), 1)
+        return NormRect(x: min(max(x, 0), 1 - cw), y: min(max(y, 0), 1 - ch), w: cw, h: ch)
+    }
+}
+
+/// نقطة بنسب من الشاشة (0…1)، الأصل أعلى اليسار.
+struct NormPoint: Codable, Equatable {
+    var x: Double, y: Double
+}
 
 /// كل إعدادات المستخدم، تُحفظ تلقائيًا.
 struct NovaSettings: Codable, Equatable {
@@ -12,6 +34,7 @@ struct NovaSettings: Codable, Equatable {
     // الصورة
     var sharpen: Double = 0.25
     var thermalAware = true
+    var upscaleQuality = 1            // 0 = متوازنة (MetalFX لدقة الشاشة)، 1 = قصوى (ضعف الدقة ثم تنعيم)
 
     // نظارات XR: تصحيح الانحراف اللوني الجانبي.
     // caRed/caBlue: كم نكبّر (+) أو نصغّر (−) القناة عند الحافة الأفقية للعدسة، كنسبة مئوية.
@@ -26,7 +49,15 @@ struct NovaSettings: Codable, Equatable {
     var subtitlesOnGlasses = true
 
     // الترجمة والدبلجة
-    var subtitleBottomOnly = true
+    var ocrRegion = NormRect.bottom              // المنطقة التي تُقرأ منها الترجمة
+    var subPhonePos = NormPoint(x: 0.5, y: 0.86) // مكان الترجمة على الآيفون
+    var subGlassesPos = NormPoint(x: 0.5, y: 0.8)// مكان الترجمة داخل النظارة (من مساحة العين)
+    var subCoverOriginal = false                 // اعرض الترجمة فوق النص الإنجليزي مكانه بالضبط
+    var subFontScale: Double = 1.0
+    var subBgOpacity: Double = 0.72
+    var subShowOriginal = true
+    var protectNames = true                      // لا تترجم أسماء الشخصيات
+    var autoDetectNames = true                   // اكتشف الأسماء تلقائيًا من الحوارات
     var dubVoiceID = ""
     var dubRate: Double = 0.52
 
@@ -37,9 +68,9 @@ struct NovaSettings: Codable, Equatable {
 
     // البلايستيشن
     var ps5Host = ""
-    var streamResolution = 1080      // 720 أو 1080
+    var streamResolution = 1080      // 720 أو 1080 (أعلى دقة يبعتها البلايستيشن بالـ Remote Play)
     var streamFPS = 60               // 30 أو 60
-    var streamBitrate = 15000        // كيلوبت/ثانية
+    var streamBitrate = 40000        // كيلوبت/ثانية
     var streamHEVC = true            // H.265: جودة أعلى بنفس السرعة
 
     // اللعب من خارج البيت (عبر الإنترنت)
@@ -78,6 +109,22 @@ struct NovaSettings: Codable, Equatable {
     }
 }
 
+extension NovaSettings {
+    /// أعلى جودة: البلايستيشن يبعت حتى 1080p و60 فريم، والباقي ترقية على الآيفون.
+    mutating func applyMaxQuality() {
+        streamResolution = 1080
+        streamFPS = 60
+        streamHEVC = true
+        streamBitrate = 40000
+        upscale = true
+        upscaleQuality = 1
+    }
+
+    var isMaxQuality: Bool {
+        streamResolution == 1080 && streamFPS == 60 && streamHEVC && streamBitrate >= 40000 && upscale && upscaleQuality == 1
+    }
+}
+
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     private static let key = "nova.settings.v1"
@@ -106,7 +153,20 @@ final class AppSettings: ObservableObject {
            var dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let defaults = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(NovaSettings())) as? [String: Any] {
             // نكمل أي مفتاح جديد بقيمته الافتراضية حتى لا تضيع الإعدادات بعد التحديث
+            let firstRunOfThisVersion = dict["upscaleQuality"] == nil
+            // الإعداد القديم «من أسفل الشاشة فقط» = لا ← اقرأ كل الشاشة
+            if dict["ocrRegion"] == nil, (dict["subtitleBottomOnly"] as? Bool) == false {
+                dict["ocrRegion"] = ["x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0]
+            }
             for (k, v) in defaults where dict[k] == nil { dict[k] = v }
+            if firstRunOfThisVersion {
+                // أعلى جودة يقدر يبعتها الجهاز: 1080p و60 فريم بـ H.265 ومعدل عالي
+                dict["streamResolution"] = 1080
+                dict["streamFPS"] = 60
+                dict["streamHEVC"] = true
+                dict["streamBitrate"] = max(dict["streamBitrate"] as? Int ?? 0, 40000)
+                dict["upscale"] = true
+            }
             if let merged = try? JSONSerialization.data(withJSONObject: dict),
                let s = try? JSONDecoder().decode(NovaSettings.self, from: merged) {
                 loaded = s

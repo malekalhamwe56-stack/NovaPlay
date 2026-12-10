@@ -14,24 +14,52 @@ struct HomeView: View {
         return n == 2 ? "Ultra" : n == 1 ? "Boost" : "Native"
     }
 
+    @ObservedObject private var consoles = PairedConsoles.shared
+
     var body: some View {
         ScrollView {
-            VStack(spacing: 26) {
-                header
-                HeroView(engineLabel: engineLabel, refreshRate: system.maxFPS)
-                    .frame(height: 330)
-                titleBlock
+            VStack(alignment: .leading, spacing: 26) {
+                ConsoleCard(name: consoles.list.first?.nickname,
+                            ps5: consoles.list.first?.ps5 ?? true,
+                            network: system.network,
+                            engineLabel: engineLabel,
+                            refreshRate: system.maxFPS) {
+                    showPicker = true
+                }
                 AIEngineCard()
-                NavigationLink { XRView() } label: { XRBanner() }
+                PortalSection {
+                    NavigationLink { XRView() } label: {
+                        PortalRow(icon: "eyeglasses", title: "العب على نظارة Beast XR",
+                                  subtitle: "شاشة حتى 200 إنش وتصحيح الحواف الحمراء والزرقاء")
+                    }
                     .buttonStyle(.plain)
+                    NavigationLink { SettingsView() } label: {
+                        PortalRow(icon: "slider.horizontal.3", title: "إعدادات الجودة")
+                    }
+                    .buttonStyle(.plain)
+                }
                 FeaturesGrid()
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
             .padding(.bottom, 32)
         }
         .scrollIndicators(.hidden)
         .background(Theme.bg.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle("NOVA Play")
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { showPicker = true } label: { Label("ابدأ اللعب", systemImage: "play.fill") }
+                    NavigationLink { SettingsView() } label: { Label("إعدادات الجودة", systemImage: "slider.horizontal.3") }
+                    NavigationLink { XRView() } label: { Label("وضع نظارات XR", systemImage: "eyeglasses") }
+                } label: {
+                    Image(systemName: "ellipsis")
+                }
+                .accessibilityLabel("المزيد")
+            }
+        }
         .sheet(isPresented: $showPicker, onDismiss: {
             if let src = pendingSource {
                 pendingSource = nil
@@ -62,62 +90,82 @@ struct HomeView: View {
             showStream = true
         }
     }
+}
 
-    private var header: some View {
-        HStack {
-            HStack(spacing: 10) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Theme.bg)
-                    .frame(width: 36, height: 36)
-                    .background(Theme.brandGradient, in: RoundedRectangle(cornerRadius: 11))
-                (Text("NOVA").foregroundStyle(Theme.text) + Text(" PLAY").foregroundStyle(Theme.cyan))
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .tracking(2)
-                    .environment(\.layoutDirection, .leftToRight)
+/// بطاقة الجهاز الكبيرة: صورة، وتحتها شريط فيه شعار الجهاز واسمه ونقطة الحالة.
+struct ConsoleCard: View {
+    var name: String?
+    var ps5: Bool
+    var network: String
+    var engineLabel: String
+    var refreshRate: Int
+    var onPlay: () -> Void
+
+    var body: some View {
+        Button(action: onPlay) {
+            VStack(spacing: 0) {
+                ZStack {
+                    LinearGradient(colors: [Color(hex: 0x26262B), Color(hex: 0x121216)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "playstation.logo")
+                        .font(.system(size: 64, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.14))
+                    VStack {
+                        HStack(spacing: 6) {
+                            chip(engineLabel)
+                            chip("\(refreshRate) Hz")
+                            Spacer()
+                        }
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Label("ابدأ اللعب", systemImage: "play.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 16).padding(.vertical, 9)
+                                .background(Theme.brandGradient, in: Capsule())
+                        }
+                    }
+                    .padding(14)
+                }
+                .aspectRatio(16 / 9, contentMode: .fit)
+
+                HStack(spacing: 10) {
+                    Image(systemName: "playstation.logo")
+                        .font(.system(size: 17))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 40, height: 40)
+                        .background(Theme.cardHi, in: Circle())
+                    Spacer()
+                    HStack(spacing: 7) {
+                        Text(name ?? (ps5 ? "PS5" : "PS4")).font(.body.weight(.medium)).foregroundStyle(Theme.text)
+                        Circle().fill(name == nil ? Theme.muted : Theme.violet).frame(width: 8, height: 8)
+                    }
+                    Spacer()
+                    Text(network)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.sub)
+                        .frame(minWidth: 40, minHeight: 40)
+                        .padding(.horizontal, 4)
+                        .background(Theme.cardHi, in: Capsule())
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
+                .background(Theme.card)
             }
-            Spacer()
-            HStack(spacing: 6) {
-                Circle().fill(system.network == "Wi‑Fi" ? Theme.cyan : Theme.amber).frame(width: 7, height: 7)
-                Text(system.network).font(.caption).foregroundStyle(Theme.ice)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(Color(hex: 0x0F1A22), in: Capsule())
-            .overlay(Capsule().stroke(Color(hex: 0x1E3A48)))
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         }
-        .padding(.top, 8)
+        .buttonStyle(.plain)
+        .accessibilityLabel("ابدأ اللعب على \(name ?? "الجهاز")")
     }
 
-    private var titleBlock: some View {
-        VStack(spacing: 12) {
-            (Text("العب بلا حدود\n") + Text("بدقة 4K و120 فريم").foregroundStyle(Theme.cyan))
-                .font(.system(size: 32, weight: .bold))
-                .multilineTextAlignment(.center)
-            Text("ترقية دقة وتوليد فريمات بالذكاء الاصطناعي، مع ترجمة ودبلجة عربية فورية على جهازك.")
-                .font(.subheadline)
-                .foregroundStyle(Theme.sub)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 10) {
-                Button { showPicker = true } label: {
-                    Label("ابدأ اللعب", systemImage: "play.fill")
-                        .font(.headline)
-                        .foregroundStyle(Theme.bg)
-                        .frame(maxWidth: .infinity, minHeight: 54)
-                        .background(Theme.brandGradient, in: RoundedRectangle(cornerRadius: 16))
-                        .shadow(color: Theme.cyan.opacity(0.3), radius: 16, y: 8)
-                }
-                NavigationLink { SettingsView() } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.title3)
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 54, height: 54)
-                        .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 16))
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.borderHi))
-                }
-                .accessibilityLabel("إعدادات الجودة")
-            }
-            .padding(.top, 8)
-        }
+    private func chip(_ t: String) -> some View {
+        Text(t)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Theme.sub)
+            .padding(.horizontal, 9).padding(.vertical, 5)
+            .background(.black.opacity(0.45), in: Capsule())
+            .environment(\.layoutDirection, .leftToRight)
     }
 }
 
@@ -125,59 +173,19 @@ struct AIEngineCard: View {
     @EnvironmentObject var settings: AppSettings
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("محرّك الذكاء الاصطناعي").font(.headline)
-                Spacer()
-                Text("على الجهاز · بدون إنترنت").font(.caption).foregroundStyle(Theme.muted)
-            }
-            .padding(.bottom, 10)
-            row("4K", "ترقية الدقة بالذكاء الاصطناعي", "MetalFX حتى دقة الشاشة الكاملة", Theme.cyan, $settings.value.upscale)
-            row("FG", "توليد الفريمات", "60 ← 120 فريم · يضيف تأخيرًا بسيطًا", Theme.violet, $settings.value.frameGen)
-            row("ع", "ترجمة فورية للعربية", "نصوص وحوارات اللعبة على الشاشة", Theme.mint, $settings.value.translate)
-            row("DB", "دبلجة عربية", "صوت عربي للحوارات المترجمة", Theme.amber, $settings.value.dub)
+        PortalSection(header: "محرّك الذكاء الاصطناعي", footer: "كل المعالجة على الجهاز وبدون إنترنت.") {
+            row("arrow.up.left.and.arrow.down.right", "ترقية الدقة بالذكاء الاصطناعي", "MetalFX حتى دقة الشاشة الكاملة", $settings.value.upscale)
+            row("square.stack.3d.up", "توليد الفريمات", "60 ← 120 فريم · يضيف تأخيرًا بسيطًا", $settings.value.frameGen)
+            row("character.bubble", "ترجمة فورية للعربية", "نصوص وحوارات اللعبة على الشاشة", $settings.value.translate)
+            row("waveform", "دبلجة عربية", "صوت عربي للحوارات المترجمة", $settings.value.dub)
         }
-        .padding(18)
-        .novaCard(radius: 24)
     }
 
-    private func row(_ code: String, _ title: String, _ sub: String, _ color: Color, _ binding: Binding<Bool>) -> some View {
-        Toggle(isOn: binding) {
-            HStack(spacing: 12) {
-                IconTile(text: code, color: binding.wrappedValue ? color : Color(hex: 0x2A3142))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                    Text(sub).font(.caption).foregroundStyle(Theme.muted)
-                }
-            }
+    private func row(_ icon: String, _ title: String, _ sub: String, _ binding: Binding<Bool>) -> some View {
+        PortalRow(icon: icon, title: title, subtitle: sub) {
+            Toggle("", isOn: binding).labelsHidden().tint(Theme.cyan)
         }
-        .tint(color)
-        .padding(.vertical, 10)
-        .overlay(alignment: .top) { Rectangle().fill(Theme.border).frame(height: 1) }
-    }
-}
-
-struct XRBanner: View {
-    var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "eyeglasses")
-                .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(Theme.bg)
-                .frame(width: 52, height: 52)
-                .background(LinearGradient(colors: [Theme.rose, Theme.violet, Theme.cyan], startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: RoundedRectangle(cornerRadius: 16))
-            VStack(alignment: .leading, spacing: 3) {
-                Text("العب على نظارة Beast XR").font(.headline)
-                Text("شاشة حتى 200 إنش وتصحيح الحواف الحمراء والزرقاء")
-                    .font(.caption).foregroundStyle(Theme.sub)
-            }
-            Spacer()
-            Image(systemName: "chevron.left").foregroundStyle(Theme.cyan)
-        }
-        .padding(16)
-        .background(LinearGradient(colors: [Color(hex: 0x1A1240), Color(hex: 0x0E1A2A)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color(hex: 0x3A2E7A)))
+        .padding(.vertical, 4)
     }
 }
 
@@ -223,36 +231,16 @@ struct FeaturesGrid: View {
         Feature(id: i + 1, title: f.title, desc: f.desc, ready: f.ready)
     }
 
-    private let palette: [Color] = [Theme.cyan, Theme.lilac, Theme.mint, Theme.amber]
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("\(features.count) ميزة للاعبين").font(.title3.bold())
-                Spacer()
-                Text("\(features.filter(\.ready).count) متاحة الآن").font(.caption).foregroundStyle(Theme.cyan)
+        VStack(alignment: .leading, spacing: 22) {
+            PortalSection(header: "متاحة الآن · \(features.filter(\.ready).count)") {
+                ForEach(features.filter(\.ready)) { f in
+                    PortalRow(icon: "checkmark.circle", title: f.title, subtitle: f.desc) { EmptyView() }
+                }
             }
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(features) { f in
-                    let color = palette[(f.id - 1) % palette.count]
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            IconTile(text: String(format: "%02d", f.id), color: color, size: 34, filled: false)
-                            Spacer()
-                            Text(f.ready ? "متاح" : "قريبًا")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(f.ready ? Theme.mint : Theme.muted)
-                                .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background((f.ready ? Theme.mint : Theme.muted).opacity(0.12), in: Capsule())
-                        }
-                        Text(f.title).font(.subheadline.weight(.semibold))
-                        Text(f.desc).font(.caption).foregroundStyle(Theme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-                    .novaCard(radius: 18)
+            PortalSection(header: "قريبًا", footer: "\(features.count) ميزة للاعبين.") {
+                ForEach(features.filter { !$0.ready }) { f in
+                    PortalRow(icon: "clock", title: f.title, subtitle: f.desc, iconColor: Theme.muted) { EmptyView() }
                 }
             }
         }

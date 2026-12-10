@@ -17,6 +17,21 @@ struct FinalParams {
     var sbs: UInt32
 }
 
+/// يطابق struct ProbeParams في Shaders.metal (56 بايت).
+struct ProbeParams {
+    var eyeSize: SIMD2<Float>
+    var point: SIMD2<Float>
+    var refPoint: SIMD2<Float>
+    var offset: Float
+    var spacing: Float
+    var halfLen: Float
+    var sigma: Float
+    var axis: UInt32
+    var channel: UInt32
+    var sbs: UInt32
+    var pad: UInt32 = 0
+}
+
 struct RenderStats: Equatable {
     var displayFPS: Double = 0
     var sourceFPS: Double = 0
@@ -40,6 +55,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let lumaPSO: MTLComputePipelineState
     private let motionPSO: MTLComputePipelineState
     private let interpPSO: MTLComputePipelineState
+    private let probePSO: MTLComputePipelineState
+    private var lastProbeKey = ""
 
     // يكتب فيه خيط الفيديو، ويقرأ منه خيط الرسم
     private let lock = NSLock()
@@ -80,11 +97,12 @@ final class Renderer: NSObject, MTKViewDelegate {
             return try? device.makeComputePipelineState(function: f)
         }
         guard let f = pso("finalPass"), let l = pso("lumaDown"),
-              let m = pso("motionSearch"), let i = pso("interpolateFrames") else { return nil }
+              let m = pso("motionSearch"), let i = pso("interpolateFrames"),
+              let pr = pso("probePass") else { return nil }
         self.isExternal = isExternal
         self.device = device
         self.queue = queue
-        self.finalPSO = f; self.lumaPSO = l; self.motionPSO = m; self.interpPSO = i
+        self.finalPSO = f; self.lumaPSO = l; self.motionPSO = m; self.interpPSO = i; self.probePSO = pr
         super.init()
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
     }
@@ -104,6 +122,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     func draw(in view: MTKView) {
         updateStats()
         let s = AppSettings.shared.current
+
+        // معالج معايرة الألوان: نرسم خطوط الاختبار مباشرة على شاشة النظارة بدل الصورة
+        if isExternal, let probe = StreamEngine.shared.caProbe {
+            lock.lock(); pending = nil; lock.unlock()
+            drawProbe(view, probe, sbsAllowed: s.externalMode == 0)
+            return
+        }
+        lastProbeKey = ""
+
         let limited = s.thermalAware && SystemMonitor.shared.isThermallyLimited
         let frameGen = s.frameGen && !limited
         let upscale = s.upscale && !limited
@@ -133,7 +160,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard !srcTextures.isEmpty, framesCopied > 0 else { cb.commit(); return }
 
         let calibrating = StreamEngine.shared.calibrationMode
-        let drawKey = "\(s.caRed)|\(s.caBlue)|\(s.caFalloff)|\(s.caCenterX)|\(s.caCenterY)|\(s.sharpen)|\(s.caEnabled)|\(s.upscale)|\(s.screenInches)|\(calibrating)|\(view.drawableSize)"
+        let drawKey = "\(s.caRed)|\(s.caBlue)|\(s.caFalloff)|\(s.caCenterX)|\(s.caCenterY)|\(s.sharpen)|\(s.caEnabled)|\(s.upscale)|\(s.upscaleQuality)|\(s.screenInches)|\(calibrating)|\(view.drawableSize)"
         let cur = srcTextures[curIndex]
         let prev = srcTextures[1 - curIndex]
         var display = cur
@@ -175,7 +202,14 @@ final class Renderer: NSObject, MTKViewDelegate {
         var sampleTex = display
         upscaleActive = false
         let outW = Int(rw.rounded()), outH = Int(rh.rounded())
-        if upscale, outW > srcW, outH > srcH, let up = encodeUpscale(cb, input: display, outW: outW, outH: outH) {
+        // جودة قصوى: MetalFX يرسم بضعف دقة الشاشة (حتى حجم 4K)، والمرحلة الأخيرة تنعّمها لبكسلات الشاشة
+        var upW = outW, upH = outH
+        if upscale && s.upscaleQuality == 1 {
+            let budget = 3840.0 * 2160.0
+            let ss = min(2.0, (budget / Double(max(outW * outH, 1))).squareRoot())
+            if ss > 1.15 { upW = Int(Double(outW) * ss); upH = Int(Double(outH) * ss) }
+        }
+        if upscale, upW > srcW, upH > srcH, let up = encodeUpscale(cb, input: display, outW: upW, outH: upH) {
             sampleTex = up
             upscaleActive = true
         }
@@ -212,6 +246,36 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 
     // MARK: - المراحل
+
+    private func drawProbe(_ view: MTKView, _ probe: CAProbe, sbsAllowed: Bool) {
+        let key = "\(probe)|\(view.drawableSize)"
+        guard key != lastProbeKey else { return }
+        guard let drawable = view.currentDrawable, let cb = queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else { return }
+        let out = drawable.texture
+        let W = Float(out.width), H = Float(out.height)
+        let sbs = sbsAllowed && W / H > 3.0
+        let eyeW = sbs ? W / 2 : W
+        var p = ProbeParams(eyeSize: SIMD2(eyeW, H),
+                            point: SIMD2(Float(probe.x) * eyeW, Float(probe.y) * H),
+                            refPoint: SIMD2(eyeW * 0.5, H * 0.5),
+                            offset: Float(probe.offset),
+                            spacing: max(12, H * 0.016),
+                            halfLen: H * 0.055,
+                            sigma: 0.75,
+                            axis: UInt32(probe.axis),
+                            channel: UInt32(probe.channel),
+                            sbs: sbs ? 1 : 0)
+        enc.setComputePipelineState(probePSO)
+        enc.setTexture(out, index: 0)
+        enc.setBytes(&p, length: MemoryLayout<ProbeParams>.stride, index: 0)
+        dispatch(enc, probePSO, out.width, out.height)
+        enc.endEncoding()
+        cb.present(drawable)
+        cb.commit()
+        lastProbeKey = key
+        lastDrawKey = ""
+    }
 
     private func encodeInterpolation(_ cb: MTLCommandBuffer, prev: MTLTexture, cur: MTLTexture, into mid: MTLTexture) {
         guard lumaTextures.count == 2, let motion = motionTex, let enc = cb.makeComputeCommandEncoder() else { return }

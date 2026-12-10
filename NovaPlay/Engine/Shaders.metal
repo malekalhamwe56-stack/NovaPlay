@@ -59,23 +59,94 @@ kernel void finalPass(texture2d<half, access::sample> src [[texture(0)]],
         return;
     }
 
-    // كل لون يُقرأ من مكانه المصحح؛ خارج الصورة = أسود (بدون تمطيط الحواف)
+    // كل لون يُقرأ من مكانه المصحح؛ خارج الصورة = أسود (بدون تمطيط الحواف).
+    // إذا الصورة مرقّاة لأكبر من الشاشة (جودة قصوى) نقرأ 4 عينات لكل بكسل ونعدّلها: تنعيم بدون تعرّج.
+    float2 px = 1.0 / p.rectSize;                       // بكسل شاشة واحد بإحداثيات الصورة
+    bool ss = float(src.get_width()) > p.rectSize.x * 1.3;
     half4 c = half4(0.0h, 0.0h, 0.0h, 1.0h);
-    if (inG) c.g = src.sample(s, uvG).g;
-    if (inR) c.r = src.sample(s, uvR).r;
-    if (inB) c.b = src.sample(s, uvB).b;
+    if (ss) {
+        const float2 o[4] = { float2(-0.25, -0.25), float2(0.25, -0.25), float2(-0.25, 0.25), float2(0.25, 0.25) };
+        for (int i = 0; i < 4; i++) {
+            float2 d = o[i] * px;
+            if (inG) c.g += src.sample(s, uvG + d).g;
+            if (inR) c.r += src.sample(s, uvR + d).r;
+            if (inB) c.b += src.sample(s, uvB + d).b;
+        }
+        c.rgb *= 0.25h;
+    } else {
+        if (inG) c.g = src.sample(s, uvG).g;
+        if (inR) c.r = src.sample(s, uvR).r;
+        if (inB) c.b = src.sample(s, uvB).b;
+    }
 
+    // حدة ذكية (مثل CAS): تقوّي التفاصيل الناعمة وتخفف عند الحواف القوية حتى ما تطلع هالات
     if (p.sharpen > 0.001 && inG) {
-        float2 texel = 1.0 / float2(src.get_width(), src.get_height());
-        half3 n = src.sample(s, uvG + float2(texel.x, 0)).rgb
-                + src.sample(s, uvG - float2(texel.x, 0)).rgb
-                + src.sample(s, uvG + float2(0, texel.y)).rgb
-                + src.sample(s, uvG - float2(0, texel.y)).rgb;
-        half3 base = src.sample(s, uvG).rgb;
-        c.rgb += half(p.sharpen) * (base - n * 0.25h);
+        half3 b  = src.sample(s, uvG).rgb;
+        half3 n1 = src.sample(s, uvG + float2(px.x, 0)).rgb;
+        half3 n2 = src.sample(s, uvG - float2(px.x, 0)).rgb;
+        half3 n3 = src.sample(s, uvG + float2(0, px.y)).rgb;
+        half3 n4 = src.sample(s, uvG - float2(0, px.y)).rgb;
+        half3 mn = min(b, min(min(n1, n2), min(n3, n4)));
+        half3 mx = max(b, max(max(n1, n2), max(n3, n4)));
+        half3 amp = sqrt(saturate(min(mn, 1.0h - mx) / max(mx, half3(0.001h))));
+        half3 w = amp * (-1.0h / 8.0h);
+        half3 res = (b + (n1 + n2 + n3 + n4) * w) / (1.0h + 4.0h * w);
+        c.rgb += half(p.sharpen) * (res - b) * 1.5h;
     }
 
     dst.write(half4(clamp(c.rgb, 0.0h, 1.0h), 1.0h), gid);
+}
+
+// ───────────────────────────────────────────────────────────────
+//  معالج معايرة الألوان: خطوط خضرا وخطوط حمرا (أو زرقا) مزاحة بمقدار يتحكم فيه اللاعب.
+//  لما يركبوا فوق بعض جوّا العدسة، الإزاحة هي بالضبط التصحيح المطلوب بهالنقطة.
+//  بوضع 3D العين اليمنى تشوف نفس النمط معكوس (نفس جهة العدسة).
+// ───────────────────────────────────────────────────────────────
+struct ProbeParams {
+    float2 eyeSize;
+    float2 point;      // مكان الاختبار (بكسل، العين اليسرى)
+    float2 refPoint;   // مرجع بالنص: الألوان متطابقة
+    float  offset;     // إزاحة اللون المختبر (بكسل) على المحور
+    float  spacing;
+    float  halfLen;
+    float  sigma;
+    uint   axis;       // 0: خطوط عمودية وإزاحة أفقية، 1: خطوط أفقية وإزاحة عمودية
+    uint   channel;    // 0 أحمر، 1 أزرق
+    uint   sbs;
+    uint   pad;
+};
+
+static inline float probeLines(float2 pix, float2 ctr, float off, constant ProbeParams& p) {
+    float2 q = pix - ctr;
+    float along = p.axis == 0 ? q.y : q.x;
+    float across = p.axis == 0 ? q.x : q.y;
+    if (abs(along) > p.halfLen) return 0.0;
+    float sum = 0.0;
+    for (int i = -2; i <= 2; i++) {
+        float t = across - (float(i) * p.spacing + off);
+        sum += exp(-t * t / (2.0 * p.sigma * p.sigma));
+    }
+    float fade = 1.0 - smoothstep(p.halfLen - 6.0, p.halfLen, abs(along));
+    return min(sum, 1.0) * fade;
+}
+
+kernel void probePass(texture2d<half, access::write> dst [[texture(0)]],
+                      constant ProbeParams& p [[buffer(0)]],
+                      uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+    float2 pix = float2(gid) + 0.5;
+    if (p.sbs != 0 && pix.x >= p.eyeSize.x) { pix.x -= p.eyeSize.x; pix.x = p.eyeSize.x - pix.x; }
+
+    float g = probeLines(pix, p.point, 0.0, p) + probeLines(pix, p.refPoint, 0.0, p);
+    float t = probeLines(pix, p.point, p.offset, p) + probeLines(pix, p.refPoint, 0.0, p);
+    float ring = abs(length(pix - p.point) - p.halfLen * 1.6);
+    float ringI = 0.22 * exp(-ring * ring / 2.0);
+
+    half3 c = half3(ringI);
+    c.g += half(min(g, 1.0) * 0.95);
+    if (p.channel == 0) c.r += half(min(t, 1.0) * 0.95); else c.b += half(min(t, 1.0) * 0.95);
+    dst.write(half4(clamp(c, 0.0h, 1.0h), 1.0h), gid);
 }
 
 // ───────────────────────────────────────────────────────────────

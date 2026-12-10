@@ -36,6 +36,17 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                Button {
+                    settings.value.applyMaxQuality()
+                } label: {
+                    HStack {
+                        Label("أعلى جودة ممكنة", systemImage: "sparkles.tv")
+                        Spacer()
+                        if settings.value.isMaxQuality {
+                            Image(systemName: "checkmark").foregroundStyle(Theme.cyan)
+                        }
+                    }
+                }
                 Picker("الدقة من الجهاز", selection: $settings.value.streamResolution) {
                     Text("720p").tag(720); Text("1080p").tag(1080)
                 }
@@ -48,13 +59,13 @@ struct SettingsView: View {
                     Text("معدل البث: \(settings.value.streamBitrate / 1000) ميغابت/ث")
                     Slider(value: Binding(get: { Double(settings.value.streamBitrate) },
                                           set: { settings.value.streamBitrate = Int($0) }),
-                           in: 5000...40000, step: 1000)
+                           in: 5000...100000, step: 1000)
                 }
                 Toggle("ترميز H.265 (جودة أعلى)", isOn: $settings.value.streamHEVC)
             } header: {
                 Text("جودة البث من البلايستيشن")
             } footer: {
-                Text("1080p و60 فريم و15 إلى 25 ميغابت مناسبة لشبكة Wi‑Fi 5GHz قوية. إذا صار تقطيع، خفّض المعدل. الترقية لـ 4K وتوليد الـ120 فريم تتم بعدها على الآيفون.")
+                Text("البلايستيشن ما بيبعت أعلى من 1080p و60 فريم بالـ Remote Play. «أعلى جودة» = 1080p/60 بـ H.265 و40 ميغابت، وبعدها الآيفون بيرفع الصورة بـ MetalFX لدقة الشاشة أو النظارة الكاملة. إذا صار تقطيع على الواي فاي، نزّل المعدل لـ 25.")
             }
 
             Section {
@@ -73,7 +84,7 @@ struct SettingsView: View {
                     Text("معدل البث عبر الإنترنت: \(settings.value.remoteBitrate / 1000) ميغابت/ث")
                     Slider(value: Binding(get: { Double(settings.value.remoteBitrate) },
                                           set: { settings.value.remoteBitrate = Int($0) }),
-                           in: 3000...20000, step: 1000)
+                           in: 3000...50000, step: 1000)
                 }
             } header: {
                 Text("اللعب من خارج البيت")
@@ -138,6 +149,11 @@ struct SettingsView: View {
 
             Section {
                 Toggle("ترقية الدقة (MetalFX)", isOn: $settings.value.upscale)
+                Picker("جودة الترقية", selection: $settings.value.upscaleQuality) {
+                    Text("متوازنة").tag(0); Text("قصوى").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .disabled(!settings.value.upscale)
                 Toggle("توليد الفريمات", isOn: $settings.value.frameGen)
                 Toggle("حماية الحرارة والبطارية", isOn: $settings.value.thermalAware)
                 VStack(alignment: .leading) {
@@ -147,16 +163,19 @@ struct SettingsView: View {
             } header: {
                 Text("الأداء والصورة")
             } footer: {
-                Text("توليد الفريمات يضاعف السلاسة لكنه يضيف تأخير فريم واحد تقريبًا. للألعاب التنافسية يفضل إيقافه.")
+                Text("«قصوى»: الترقية بترسم الصورة بضعف دقة الشاشة وبعدين بتنعّمها، فبتطلع الحواف والنصوص أنعم وأوضح (خاصة مع تصحيح ألوان النظارة)، مع حدة ذكية ما بتعمل هالات. بتسخّن أكتر شوي، وحماية الحرارة بترجعها متوازنة لحالها إذا لزم. توليد الفريمات يضاعف السلاسة لكنه يضيف تأخير فريم واحد تقريبًا.")
             }
 
             Section {
                 Toggle("الترجمة الفورية", isOn: $settings.value.translate)
-                Toggle("قراءة الترجمة من أسفل الشاشة فقط", isOn: $settings.value.subtitleBottomOnly)
+                NavigationLink("تحكم الترجمة: المنطقة، المكان، الشكل") { TranslationSettingsView() }
+                NavigationLink { NamesView() } label: {
+                    LabeledContent("أسماء الشخصيات", value: "\(NameGlossary.shared.active.count)")
+                }
             } header: {
                 Text("الترجمة")
             } footer: {
-                Text("القراءة من أسفل الشاشة أسرع وأدق للحوارات. أوقفها لترجمة القوائم والرسائل في كل الشاشة. أول مرة سيطلب منك الآيفون تنزيل اللغة العربية للترجمة بدون إنترنت.")
+                Text("القراءة من أسفل الشاشة أسرع وأدق للحوارات، ومن كل الشاشة للقوائم والرسائل. أثناء اللعب افتح «تحكم الترجمة» من اللوحة لتحدد المنطقة بإيدك وتسحب الترجمة لأي مكان. أول مرة سيطلب منك الآيفون تنزيل اللغة العربية للترجمة بدون إنترنت.")
             }
 
             Section {

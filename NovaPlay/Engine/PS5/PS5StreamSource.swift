@@ -196,6 +196,7 @@ final class PS5StreamSource: StreamSource {
         AdaptiveTriggers.reset()
         audio.stop()
         GameProfiles.shared.sessionEnded()
+        DispatchQueue.main.async { NameGlossary.shared.setGame(id: nil, name: nil) }
         let s = session
         session = nil
         let ref = selfRef
@@ -279,6 +280,7 @@ final class PS5StreamSource: StreamSource {
                     await MainActor.run {
                         PS5Link.shared.gameName = name
                         GameProfiles.shared.gameDetected(titleID: id, name: name)
+                        NameGlossary.shared.setGame(id: id, name: name)
                     }
                 }
                 try? await Task.sleep(for: .seconds(10))

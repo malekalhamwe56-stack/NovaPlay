@@ -5,6 +5,7 @@ struct XRView: View {
     @EnvironmentObject var settings: AppSettings
     @EnvironmentObject var engine: StreamEngine
     @EnvironmentObject var system: SystemMonitor
+    @State private var showWizard = false
 
     var body: some View {
         ScrollView {
@@ -30,6 +31,14 @@ struct XRView: View {
 
                     VStack(spacing: 14) {
                         Toggle("تفعيل التصحيح", isOn: $settings.value.caEnabled).tint(Theme.cyan)
+
+                        Button { showWizard = true } label: {
+                            Label("معايرة دقيقة خطوة بخطوة", systemImage: "scope")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(.black)
+                                .frame(maxWidth: .infinity, minHeight: 46)
+                                .background(Theme.brandGradient, in: Capsule())
+                        }
 
                         Button {
                             settings.value.caEnabled = true
@@ -127,6 +136,10 @@ struct XRView: View {
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle("وضع نظارات XR")
         .onDisappear { engine.calibrationMode = false }
+        .sheet(isPresented: $showWizard) {
+            CAWizardView()
+                .environment(\.layoutDirection, .rightToLeft)
+        }
     }
 
     /// نقطة بداية من تحليل صور Beast XR: العدسة بتصغّر الأحمر ~0.35% وبتكبّر الأزرق ~0.25% عند الحافة الأفقية،

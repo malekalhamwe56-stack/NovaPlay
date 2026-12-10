@@ -51,18 +51,8 @@ struct ExternalDisplayView: View {
                         .foregroundStyle(Theme.sub)
                 }
             }
-            if engine.isRunning && settings.value.subtitlesOnGlasses && !engine.arabicLine.isEmpty {
-                VStack {
-                    Spacer()
-                    Text(engine.arabicLine)
-                        .font(.system(size: 34, weight: .semibold))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 24).padding(.vertical, 12)
-                        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16))
-                        .padding(.bottom, 60)
-                        .frame(maxWidth: 1200)
-                }
+            if engine.isRunning && settings.value.subtitlesOnGlasses && !engine.calibrationMode {
+                GlassesSubtitles().ignoresSafeArea()
             }
         }
     }

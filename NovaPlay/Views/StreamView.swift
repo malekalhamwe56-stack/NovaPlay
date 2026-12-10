@@ -16,7 +16,10 @@ struct StreamView: View {
     @State private var pinText = ""
     @State private var keyboardDraft = ""
     @State private var logCopied = false
+    @State private var showLayoutEditor = false
+    @State private var showNames = false
     @ObservedObject private var profiles = GameProfiles.shared
+    @ObservedObject private var names = NameGlossary.shared
 
     private var ps5Source: PS5StreamSource? { engine.source as? PS5StreamSource }
 
@@ -38,10 +41,11 @@ struct StreamView: View {
                 if settings.value.crosshair { CrosshairView() }
             }
 
+            PhoneSubtitles().ignoresSafeArea()
+
             VStack {
                 topBar
                 Spacer()
-                subtitles
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -71,6 +75,20 @@ struct StreamView: View {
                     }
             }
 
+            if let msg = names.lastLearned, settings.value.translate || settings.value.dub {
+                Text(msg)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .glassEffect(.regular, in: Capsule())
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 64)
+                    .onTapGesture { showNames = true }
+                    .task(id: msg) {
+                        try? await Task.sleep(for: .seconds(4))
+                        names.lastLearned = nil
+                    }
+            }
+
             if let msg = clips.message {
                 Text(msg)
                     .font(.subheadline.weight(.semibold))
@@ -95,6 +113,17 @@ struct StreamView: View {
         }
         .onChange(of: settings.value.translate) { updateTranslation() }
         .onChange(of: settings.value.dub) { updateTranslation() }
+        .fullScreenCover(isPresented: $showLayoutEditor) {
+            TranslationLayoutEditor()
+                .environment(\.layoutDirection, .rightToLeft)
+        }
+        .sheet(isPresented: $showNames) {
+            NavigationStack {
+                NamesView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { showNames = false } } }
+            }
+            .presentationDetents([.large])
+        }
         .translationTask(translationConfig) { session in
             await engine.runTranslation(session)
         }
@@ -147,8 +176,8 @@ struct StreamView: View {
             }
         }
         .padding(28)
-        .background(Color(hex: 0x0B0E16, alpha: 0.94), in: RoundedRectangle(cornerRadius: 24))
-        .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.borderHi))
+        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 
     private func updateTranslation() {
@@ -184,13 +213,12 @@ struct StreamView: View {
 
     private func stat(_ k: String, _ v: String, _ c: Color) -> some View {
         HStack(spacing: 4) {
-            Text(k).foregroundStyle(Color(hex: 0xC9D1E6))
+            Text(k).foregroundStyle(Theme.sub)
             Text(v).fontWeight(.bold).foregroundStyle(c).monospacedDigit()
         }
         .font(.caption2)
         .padding(.horizontal, 9).padding(.vertical, 6)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.12)))
+        .glassEffect(.regular, in: Capsule())
     }
 
     private func circleButton(_ icon: String, _ label: String, _ color: Color, action: @escaping () -> Void) -> some View {
@@ -199,8 +227,7 @@ struct StreamView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(color)
                 .frame(width: 44, height: 44)
-                .background(Color.black.opacity(0.55), in: Circle())
-                .overlay(Circle().stroke(color.opacity(0.4)))
+                .glassEffect(.regular.interactive(), in: Circle())
         }
         .accessibilityLabel(label)
     }
@@ -212,6 +239,22 @@ struct StreamView: View {
             quickToggle("توليد الفريمات", $settings.value.frameGen)
             quickToggle("الترجمة العربية", $settings.value.translate)
             quickToggle("الدبلجة", $settings.value.dub)
+            if settings.value.translate || settings.value.dub {
+                HStack(spacing: 8) {
+                    Button { showLayoutEditor = true } label: {
+                        Label("تحكم الترجمة", systemImage: "rectangle.dashed").font(.caption2.bold())
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    Button { showNames = true } label: {
+                        Label("الأسماء \(names.active.count)", systemImage: "person.text.rectangle").font(.caption2.bold())
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+                .foregroundStyle(Theme.text)
+                .padding(.vertical, 4)
+            }
             quickToggle("تصحيح حواف النظارة", $settings.value.caEnabled)
             quickToggle("مؤشر التصويب", $settings.value.crosshair)
             if let ps5 = ps5Source, link.state == .streaming {
@@ -255,10 +298,10 @@ struct StreamView: View {
                 Text(engine.translationStatus).font(.caption2).foregroundStyle(Theme.amber).padding(.top, 4)
             }
         }
-        .padding(12)
-        .frame(width: 240)
-        .background(Color(hex: 0x0B0E16, alpha: 0.92), in: RoundedRectangle(cornerRadius: 18))
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.borderHi))
+        .padding(14)
+        .frame(width: 250)
+        .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private func quickToggle(_ title: String, _ binding: Binding<Bool>) -> some View {
@@ -267,34 +310,6 @@ struct StreamView: View {
             .tint(Theme.cyan)
             .controlSize(.mini)
             .padding(.vertical, 2)
-    }
-
-    @ViewBuilder private var subtitles: some View {
-        if (settings.value.translate || settings.value.dub) && !engine.arabicLine.isEmpty {
-            VStack(spacing: 4) {
-                if settings.value.dub {
-                    Label("دبلجة عربية", systemImage: "waveform")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.mint)
-                        .padding(.horizontal, 10).padding(.vertical, 3)
-                        .background(Color.black.opacity(0.6), in: Capsule())
-                }
-                VStack(spacing: 2) {
-                    Text(engine.originalLine)
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
-                        .environment(\.layoutDirection, .leftToRight)
-                    Text(engine.arabicLine)
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 18).padding(.vertical, 10)
-                .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 14))
-            }
-            .frame(maxWidth: 620)
-            .animation(.easeOut(duration: 0.2), value: engine.arabicLine)
-        }
     }
 
     private var glassesNotice: some View {

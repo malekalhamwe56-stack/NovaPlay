@@ -9,13 +9,13 @@ struct RootView: View {
             Tab("الرئيسية", systemImage: "house.fill", value: 0) {
                 NavigationStack { HomeView() }
             }
-            Tab("الأجهزة", systemImage: "dot.radiowaves.left.and.right", value: 1) {
+            Tab("الأجهزة", systemImage: "gamecontroller.fill", value: 1) {
                 NavigationStack { DevicesView() }
             }
-            Tab("اللقطات", systemImage: "record.circle", value: 2) {
+            Tab("اللقطات", systemImage: "record.circle.fill", value: 2) {
                 NavigationStack { ClipsView() }
             }
-            Tab("الإعدادات", systemImage: "slider.horizontal.3", value: 3) {
+            Tab("الإعدادات", systemImage: "gearshape.fill", value: 3) {
                 NavigationStack { SettingsView() }
             }
         }

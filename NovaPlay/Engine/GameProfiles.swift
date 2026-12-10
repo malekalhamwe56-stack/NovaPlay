@@ -18,6 +18,11 @@ final class GameProfiles: ObservableObject {
         var crosshairSize: Double
         var hapticsStrength: Double
         var triggerStrength: Double
+        // أماكن الترجمة لكل لعبة (اختيارية حتى تنقرأ الملفات القديمة)
+        var ocrRegion: NormRect?
+        var subPhonePos: NormPoint?
+        var subGlassesPos: NormPoint?
+        var subCoverOriginal: Bool?
 
         init(name: String, from s: NovaSettings) {
             self.name = name
@@ -25,6 +30,8 @@ final class GameProfiles: ObservableObject {
             translate = s.translate; dub = s.dub
             crosshair = s.crosshair; crosshairColor = s.crosshairColor; crosshairSize = s.crosshairSize
             hapticsStrength = s.hapticsStrength; triggerStrength = s.triggerStrength
+            ocrRegion = s.ocrRegion; subPhonePos = s.subPhonePos; subGlassesPos = s.subGlassesPos
+            subCoverOriginal = s.subCoverOriginal
         }
 
         func apply(to s: inout NovaSettings) {
@@ -32,6 +39,10 @@ final class GameProfiles: ObservableObject {
             s.translate = translate; s.dub = dub
             s.crosshair = crosshair; s.crosshairColor = crosshairColor; s.crosshairSize = crosshairSize
             s.hapticsStrength = hapticsStrength; s.triggerStrength = triggerStrength
+            if let ocrRegion { s.ocrRegion = ocrRegion }
+            if let subPhonePos { s.subPhonePos = subPhonePos }
+            if let subGlassesPos { s.subGlassesPos = subGlassesPos }
+            if let subCoverOriginal { s.subCoverOriginal = subCoverOriginal }
         }
     }
 
