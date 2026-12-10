@@ -192,9 +192,20 @@ struct StreamView: View {
 
     // MARK: - الأجزاء
 
+    /// المصدر ← الدقة يلي انرسمت فيها (الترقية القصوى لحد 4K) ← شاشة الجهاز.
+    private var resolutionText: String {
+        let st = engine.stats
+        let src = "\(Int(st.inputSize.height))p"
+        let screen = Int(st.outputSize.height)
+        let render = Int(st.renderSize.height)
+        guard st.upscaleActive, render > screen + 40 else { return "\(src) → \(screen)p" }
+        let r = render >= 2100 ? "4K" : "\(render)p"
+        return "\(src) → \(r) → شاشة \(screen)p"
+    }
+
     private var topBar: some View {
         HStack(spacing: 6) {
-            stat("الدقة", "\(Int(engine.stats.inputSize.height))p → \(Int(engine.stats.outputSize.height))p", Theme.cyan)
+            stat("الدقة", resolutionText, Theme.cyan)
             stat("FPS", "\(Int(engine.stats.displayFPS.rounded()))", Theme.lilac)
             stat("المصدر", "\(Int(engine.stats.sourceFPS.rounded()))", Theme.ice)
             stat("المعالجة", String(format: "%.1fms", engine.stats.gpuMs), Theme.mint)

@@ -3,7 +3,7 @@ import MetalFX
 import CoreVideo
 import QuartzCore
 
-/// يطابق struct FinalParams في Shaders.metal (56 بايت).
+/// يطابق struct FinalParams في Shaders.metal (96 بايت).
 struct FinalParams {
     var rectOrigin: SIMD2<Float>
     var rectSize: SIMD2<Float>
@@ -15,6 +15,16 @@ struct FinalParams {
     var sharpen: Float
     var caEnabled: UInt32
     var sbs: UInt32
+    // ألوان الصورة (PictureGrade)
+    var exposure: Float      // مضاعف السطوع بالضوء الخطي
+    var contrast: Float
+    var saturation: Float
+    var black: Float         // رفع/تعميق الأسود
+    var gammaExp: Float      // غاما الشاشة المطلوبة ÷ 2.2
+    var wbR: Float
+    var wbG: Float
+    var wbB: Float
+    var grade: UInt32        // 0 = بدون تعديل (أسرع)
 }
 
 /// يطابق struct ProbeParams في Shaders.metal (56 بايت).
@@ -37,6 +47,7 @@ struct RenderStats: Equatable {
     var sourceFPS: Double = 0
     var inputSize = CGSize.zero
     var outputSize = CGSize.zero
+    var renderSize = CGSize.zero     // الدقة يلي انرسمت فيها الصورة قبل ما تنعمل بحجم الشاشة (الترقية القصوى لحد 4K)
     var gpuMs: Double = 0
     var isExternal = false
     var frameGenActive = false
@@ -85,6 +96,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var presented = 0
     private var lastStatTime = CACurrentMediaTime()
     private var lastOutput = CGSize.zero
+    private var lastRender = CGSize.zero
     private var frameGenActive = false
     private var upscaleActive = false
 
@@ -160,7 +172,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard !srcTextures.isEmpty, framesCopied > 0 else { cb.commit(); return }
 
         let calibrating = StreamEngine.shared.calibrationMode
-        let drawKey = "\(s.caRed)|\(s.caBlue)|\(s.caFalloff)|\(s.caCenterX)|\(s.caCenterY)|\(s.sharpen)|\(s.caEnabled)|\(s.upscale)|\(s.upscaleQuality)|\(s.screenInches)|\(calibrating)|\(view.drawableSize)"
+        let drawKey = "\(s.caRed)|\(s.caBlue)|\(s.caFalloff)|\(s.caCenterX)|\(s.caCenterY)|\(s.sharpen)|\(s.caEnabled)|\(s.upscale)|\(s.upscaleQuality)|\(s.screenInches)|\(PictureGrade.key(s))|\(calibrating)|\(view.drawableSize)"
         let cur = srcTextures[curIndex]
         let prev = srcTextures[1 - curIndex]
         var display = cur
@@ -214,6 +226,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             upscaleActive = true
         }
         lastOutput = CGSize(width: outW, height: outH)
+        lastRender = CGSize(width: sampleTex.width, height: sampleTex.height)
 
         var p = FinalParams(rectOrigin: SIMD2(Float(rx), Float(ry)),
                             rectSize: SIMD2(Float(rw), Float(rh)),
@@ -224,7 +237,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                             falloff: Float(s.caFalloff),
                             sharpen: Float(s.sharpen),
                             caEnabled: applyCA ? 1 : 0,
-                            sbs: sbs ? 1 : 0)
+                            sbs: sbs ? 1 : 0,
+                            exposure: 1, contrast: 1, saturation: 1, black: 0, gammaExp: 1,
+                            wbR: 1, wbG: 1, wbB: 1, grade: 0)
+        PictureGrade.apply(s, to: &p)
         if let enc = cb.makeComputeCommandEncoder() {
             enc.setComputePipelineState(finalPSO)
             enc.setTexture(sampleTex, index: 0)
@@ -380,6 +396,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                                 sourceFPS: Double(rec) / dt,
                                 inputSize: CGSize(width: srcW, height: srcH),
                                 outputSize: lastOutput,
+                                renderSize: lastRender,
                                 gpuMs: gpu,
                                 isExternal: isExternal,
                                 frameGenActive: frameGenActive,

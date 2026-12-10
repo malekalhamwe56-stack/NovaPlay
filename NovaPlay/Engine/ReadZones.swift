@@ -35,7 +35,7 @@ enum ZoneKind: String, Codable, CaseIterable, Identifiable {
         case .prompts: return "نصوص الأزرار وخيارات الحوار."
         case .phone: return "الرسائل على الهاتف يلي بإيد الشخصية، بتظهر بلوحة على الجنب."
         case .map: return "مربع الاتجاهات وبطاقات الخريطة. أسماء الأماكن ما بتنترجم."
-        case .screen: return "القوائم وأي نص تاني على الشاشة، بمكانه وبنفس ألوانه."
+        case .screen: return "أي نص تاني على الشاشة، حتى اللافتات وكتابات السيارات. مطفى أساسًا."
         }
     }
 
@@ -119,7 +119,8 @@ struct ZoneLayout: Codable, Equatable {
         ReadZone(kind: .prompts, rects: [NormRect(x: 0.74, y: 0.78, w: 0.25, h: 0.2)], enabled: true),
         ReadZone(kind: .phone, rects: [NormRect(x: 0.58, y: 0.2, w: 0.3, h: 0.62)], enabled: false),
         ReadZone(kind: .map, rects: [NormRect(x: 0.01, y: 0.7, w: 0.21, h: 0.28)], enabled: true),
-        ReadZone(kind: .screen, rects: [.full], enabled: true),
+        // باقي الشاشة مطفى أساسًا: بيقرا لافتات الشوارع ولوحات السيارات وكتابات العالم
+        ReadZone(kind: .screen, rects: [.full], enabled: false),
     ])
 
     /// «عام»: بدون لعبة معروفة.
@@ -271,6 +272,7 @@ final class ZoneStore: ObservableObject {
         var chosen: String?
         var lastKey: String?
         var lastName: String?
+        var screenOff: Bool? = nil   // مرة وحدة: «باقي الشاشة» صار مطفى أساسًا
     }
 
     private init() {
@@ -278,6 +280,11 @@ final class ZoneStore: ObservableObject {
            let s = try? JSONDecoder().decode(Stored.self, from: data) {
             custom = s.custom.mapValues { $0.normalized() }
             general = s.general.normalized()
+            if s.screenOff != true {
+                custom = custom.mapValues { Self.withoutScreen($0) }
+                general = Self.withoutScreen(general)
+                needsMigrationSave = true
+            }
             chosenPresetID = s.chosen
             // آخر لعبة انلعبت: لتقدر تعدّل مناطقها من الإعدادات بدون ما تكون عم تلعب
             gameKey = s.lastKey
@@ -293,6 +300,15 @@ final class ZoneStore: ObservableObject {
         }
         lastFrame = gameKey.flatMap { Self.loadFrame(key: $0) } ?? Self.loadFrame(key: "last")
         refresh()
+        if needsMigrationSave { save() }
+    }
+
+    private var needsMigrationSave = false
+
+    private static func withoutScreen(_ l: ZoneLayout) -> ZoneLayout {
+        var l = l
+        if let i = l.zones.firstIndex(where: { $0.kind == .screen }) { l.zones[i].enabled = false }
+        return l
     }
 
     // MARK: اللعبة
@@ -378,7 +394,8 @@ final class ZoneStore: ObservableObject {
     }
 
     private func save() {
-        let s = Stored(custom: custom, general: general, chosen: chosenPresetID, lastKey: gameKey, lastName: gameName)
+        let s = Stored(custom: custom, general: general, chosen: chosenPresetID, lastKey: gameKey, lastName: gameName,
+                       screenOff: true)
         if let data = try? JSONEncoder().encode(s) { UserDefaults.standard.set(data, forKey: storeKey) }
     }
 

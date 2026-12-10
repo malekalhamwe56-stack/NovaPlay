@@ -20,7 +20,31 @@ struct FinalParams {
     float  sharpen;      // 0..1
     uint   caEnabled;
     uint   sbs;          // 1 = وضع 3D: نفس الصورة لكل عين بتصحيح مستقل
+    // ألوان الصورة: نفس ترتيب إعدادات التلفزيونات المعايَرة
+    float  exposure;     // مضاعف السطوع بالضوء الخطي
+    float  contrast;     // حول الرمادي المتوسط
+    float  saturation;   // 1 = كما هي (أوزان Rec.709)
+    float  black;        // + يرفع الأسود، − يعمّقه
+    float  gammaExp;     // غاما الشاشة المطلوبة ÷ 2.2 (2.4 = BT.1886)
+    float  wbR;          // توازن الأبيض (حرارة اللون، D65 = 1,1,1)
+    float  wbG;
+    float  wbB;
+    uint   grade;        // 0 = بدون تعديل
 };
+
+// الترتيب: فك الغاما ← توازن الأبيض والسطوع والتشبع بالضوء الخطي ← التباين والأسود ← غاما الشاشة.
+static inline half3 gradeColor(half3 c, constant FinalParams& p) {
+    float3 v = float3(c);
+    float3 lin = pow(max(v, float3(0.0)), float3(2.2));
+    lin *= float3(p.wbR, p.wbG, p.wbB) * p.exposure;
+    float y = dot(lin, float3(0.2126, 0.7152, 0.0722));
+    lin = max(mix(float3(y), lin, float3(p.saturation)), float3(0.0));
+    v = pow(lin, float3(1.0 / 2.2));
+    v = (v - 0.5) * p.contrast + 0.5;
+    v = v + p.black * (1.0 - v);
+    v = pow(saturate(v), float3(p.gammaExp));
+    return half3(v);
+}
 
 static inline bool inside(float2 uv) {
     return all(uv >= 0.0) && all(uv <= 1.0);
@@ -94,6 +118,7 @@ kernel void finalPass(texture2d<half, access::sample> src [[texture(0)]],
         c.rgb += half(p.sharpen) * (res - b) * 1.5h;
     }
 
+    if (p.grade != 0) c.rgb = gradeColor(clamp(c.rgb, 0.0h, 1.0h), p);
     dst.write(half4(clamp(c.rgb, 0.0h, 1.0h), 1.0h), gid);
 }
 

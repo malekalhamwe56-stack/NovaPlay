@@ -160,6 +160,10 @@ struct SettingsView: View {
                     Text("حدة الصورة: \(settings.value.sharpen, specifier: "%.2f")")
                     Slider(value: $settings.value.sharpen, in: 0...1)
                 }
+                NavigationLink { PictureSettingsView() } label: {
+                    LabeledContent("ألوان الصورة والسطوع",
+                                   value: PictureGrade.preset(settings.value.picturePreset)?.title ?? "مخصص")
+                }
             } header: {
                 Text("الأداء والصورة")
             } footer: {

@@ -195,7 +195,8 @@ final class SubtitleReader {
                 if !exclude.isEmpty {
                     lines.removeAll { l in exclude.contains { $0.contains(CGPoint(x: l.box.midX, y: l.box.midY)) } }
                 }
-                let blocks = Self.group(lines, kind: zone.kind).map { self.makeBlock($0, kind: zone.kind, pb: pb) }
+                let blocks = Self.group(Self.uiLines(lines, kind: zone.kind), kind: zone.kind)
+                    .map { self.makeBlock($0, kind: zone.kind, pb: pb) }
                 self.lock.lock()
                 let known = self._isKnown
                 self.handle(zone.kind, blocks, known: known)
@@ -214,6 +215,7 @@ final class SubtitleReader {
         for r in zone.rects {
             fast += recognize(pb, region: r, minHeight: zone.kind.minTextHeight, words: [], fast: true)
         }
+        fast = Self.uiLines(fast, kind: .subtitles)
         let sig = Self.normalize(fast.map(\.text).joined(separator: " "))
 
         lock.lock()
@@ -236,7 +238,9 @@ final class SubtitleReader {
                 for r in zone.rects {
                     lines += recognize(pb, region: r, minHeight: zone.kind.minTextHeight, words: words)
                 }
-                blocks = Self.group(lines, kind: .subtitles).map { makeBlock($0, kind: .subtitles, pb: pb) }
+                blocks = Self.group(Self.uiLines(lines, kind: .subtitles), kind: .subtitles)
+                    .map { makeBlock($0, kind: .subtitles, pb: pb) }
+                    .filter(Self.looksLikeSubtitle)
                 newAnchor = true
             }
         }
@@ -285,6 +289,53 @@ final class SubtitleReader {
             subs.emittedAt = now
             continuation?.yield(ZoneRead(kind: .subtitles, blocks: blocks))
         }
+    }
+
+    // MARK: - نص الواجهة فقط (مش كتابات من عالم اللعبة)
+
+    /// يشيل الأسطر يلي شكلها كتابة من داخل اللعبة (لوحة سيارة، لافتة، أرقام) ويخلي نص الواجهة:
+    /// - لازم الحروف تكون أغلب السطر (مش «A55 * GRL» أو «02-21»).
+    /// - بالحوار: كلمة كبيرة لحالها («LEONIDA») أو كلمة وحدة بلا ترقيم («Grouler») ما بتنقرا،
+    ///   إلا إذا كانت تكملة سطر حوار مقبول فوقها أو تحتها بنفس الحجم.
+    static func uiLines(_ lines: [OCRLine], kind: ZoneKind) -> [OCRLine] {
+        func letterShare(_ t: String) -> (letters: Int, share: Double) {
+            let chars = t.filter { !$0.isWhitespace }
+            let letters = chars.filter(\.isLetter).count
+            return (letters, chars.isEmpty ? 0 : Double(letters) / Double(chars.count))
+        }
+        let readable = lines.filter { l in
+            let (n, share) = letterShare(l.text)
+            return n >= 2 && share >= 0.6
+        }
+        guard kind == .subtitles else { return readable }
+
+        func words(_ t: String) -> Int { t.split(whereSeparator: \.isWhitespace).count }
+        func strong(_ l: OCRLine) -> Bool {
+            let t = l.text
+            let hasLower = t.contains(where: \.isLowercase)
+            let w = words(t)
+            let punct = t.last.map { ".?!…,:;-\"'".contains($0) } ?? false   // «Yeah.» أو «What?»
+            if !hasLower && w < 3 && !punct { return false }        // LEONIDA, GRL، كتابة لافتة
+            return w >= 2 || punct
+        }
+        let sure = readable.filter(strong)
+        guard !sure.isEmpty else { return [] }
+        // كلمة وحدة مقبولة إذا كانت ملزوقة بسطر حوار مقبول (نفس الحجم وتحته أو فوقه مباشرة)
+        return readable.filter { l in
+            if sure.contains(l) { return true }
+            guard l.text.contains(where: \.isLowercase) else { return false }
+            return sure.contains { s in
+                let h = max(s.box.height, l.box.height)
+                let gap = max(l.box.minY - s.box.maxY, s.box.minY - l.box.maxY)
+                return abs(s.box.height - l.box.height) < h * 0.3 && gap < h * 0.8
+            }
+        }
+    }
+
+    /// الحوار بكل الألعاب تقريبًا خط فاتح (أبيض/أصفر) فوق خلفية أغمق.
+    /// كتابة غامقة على خلفية فاتحة (لوحة سيارة، لافتة بيضا) مش حوار.
+    static func looksLikeSubtitle(_ b: OCRBlock) -> Bool {
+        b.style.text.lum + 0.06 >= b.style.bg.lum
     }
 
     /// تشابه نصين (أزواج الحروف، 0…1): القراءة السريعة تغلط بحرف أو حرفين بين صورة وصورة.

@@ -33,6 +33,14 @@ struct NovaSettings: Codable, Equatable {
 
     // الصورة
     var sharpen: Double = 0.25
+    // ألوان الصورة (PictureGrade): وضع جاهز من معايير المعايرة أو «مخصص»
+    var picturePreset = "native"
+    var picBrightness: Double = 0     // درجات تعريض (EV) −1…+1، 0 = كما هي
+    var picContrast: Double = 1       // 0.7…1.4
+    var picSaturation: Double = 1     // 0…2
+    var picBlack: Double = 0          // −0.1…+0.1
+    var picGamma: Double = 2.2        // غاما الشاشة: 2.2 غرفة مضيئة، 2.4 (BT.1886) غرفة مظلمة
+    var picTemperature: Double = 6500 // كلفن، 6500 = D65
     var thermalAware = true
     var upscaleQuality = 1            // 0 = متوازنة (MetalFX لدقة الشاشة)، 1 = قصوى (ضعف الدقة ثم تنعيم)
 
