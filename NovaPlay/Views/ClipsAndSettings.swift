@@ -155,6 +155,14 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .disabled(!settings.value.upscale)
                 Toggle("توليد الفريمات", isOn: $settings.value.frameGen)
+                Toggle(isOn: $settings.value.appleFrameGen) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("توليد الفريمات بذكاء Apple (تجريبي)")
+                        Text("نموذج على المحرك العصبي، أدق بالحركة السريعة. بيفحص جهازك أول اللعب وبيرجع للعادي إذا ما لحّق.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!settings.value.frameGen)
                 Toggle("حماية الحرارة والبطارية", isOn: $settings.value.thermalAware)
                 VStack(alignment: .leading) {
                     Text("حدة الصورة: \(settings.value.sharpen, specifier: "%.2f")")

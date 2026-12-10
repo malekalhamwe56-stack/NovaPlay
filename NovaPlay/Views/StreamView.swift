@@ -206,7 +206,7 @@ struct StreamView: View {
     private var topBar: some View {
         HStack(spacing: 6) {
             stat("الدقة", resolutionText, Theme.cyan)
-            stat("FPS", "\(Int(engine.stats.displayFPS.rounded()))", Theme.lilac)
+            stat(engine.stats.aiFrameGen ? "FPS · AI" : "FPS", "\(Int(engine.stats.displayFPS.rounded()))", Theme.lilac)
             stat("المصدر", "\(Int(engine.stats.sourceFPS.rounded()))", Theme.ice)
             stat("المعالجة", String(format: "%.1fms", engine.stats.gpuMs), Theme.mint)
             stat("الشبكة", system.network, Theme.amber)

@@ -74,6 +74,8 @@ final class StreamEngine: ObservableObject {
     private let renderers = NSHashTable<Renderer>.weakObjects()
 
     let ocr = SubtitleReader()
+    /// توليد الفريمات بذكاء Apple (تجريبي): بيفحص الجهاز أول كل جلسة وبيرجع للعادي إذا ما لحّق.
+    let appleFG = AppleFrameGen()
     let dubber = ArabicDubber()
 
     private var calibrationTimer: DispatchSourceTimer?
@@ -82,6 +84,9 @@ final class StreamEngine: ObservableObject {
     private init() {
         dubber.onSpeakingChanged = { [weak self] speaking in
             self?.source?.setDucked(speaking)
+        }
+        appleFG.deliver = { [weak self] frames, generated in
+            self?.broadcast(frames, generated: generated)
         }
     }
 
@@ -100,6 +105,16 @@ final class StreamEngine: ObservableObject {
         let list = renderers.allObjects
         renderersLock.unlock()
         for r in list { r.enqueue(pb) }
+    }
+
+    private func broadcast(_ frames: [CVPixelBuffer], generated: Bool) {
+        guard let last = frames.last else { return }
+        renderersLock.lock()
+        let list = renderers.allObjects
+        renderersLock.unlock()
+        for r in list {
+            if generated { r.enqueueGenerated(frames) } else { r.enqueue(last) }
+        }
     }
 
     func report(_ s: RenderStats) {
@@ -123,6 +138,7 @@ final class StreamEngine: ObservableObject {
 
     func stop() {
         source?.stop()
+        appleFG.reset()
         DispatchQueue.main.async { self.ocrRate = 0 }
         source = nil
         isRunning = false
@@ -148,9 +164,11 @@ final class StreamEngine: ObservableObject {
 
     private func handle(_ pb: CVPixelBuffer) {
         if calibrationMode { return }
-        broadcast(pb)
-        probeLock.lock(); latestFrame = pb; probeLock.unlock()
         let s = AppSettings.shared.current
+        let hot = s.thermalAware && ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+        // ذكاء Apple بيسلّم الفريم بنفسه (بعد ما يولّد الوسطي)، وإلا منعرضه مباشرة
+        if !(s.appleFrameGen && s.frameGen && !hot && appleFG.submit(pb)) { broadcast(pb) }
+        probeLock.lock(); latestFrame = pb; probeLock.unlock()
         if s.translate || s.dub || previewOCR {
             let timing = SubtitleTiming(rate: s.subReadRate, appearDelay: s.subAppearDelay,
                                         minShow: s.subMinShow, hold: s.subHold)

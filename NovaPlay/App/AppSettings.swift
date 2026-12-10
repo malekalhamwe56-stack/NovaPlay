@@ -33,6 +33,7 @@ struct NovaSettings: Codable, Equatable {
 
     // الصورة
     var sharpen: Double = 0.25
+    var appleFrameGen = false        // توليد الفريمات بذكاء Apple (تجريبي، بيرجع للعادي إذا الجهاز ما لحّق)
     // ألوان الصورة (PictureGrade): وضع جاهز من معايير المعايرة أو «مخصص»
     var picturePreset = "native"
     var picBrightness: Double = 0     // درجات تعريض (EV) −1…+1، 0 = كما هي

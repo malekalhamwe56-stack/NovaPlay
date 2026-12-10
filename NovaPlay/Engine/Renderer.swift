@@ -52,6 +52,7 @@ struct RenderStats: Equatable {
     var isExternal = false
     var frameGenActive = false
     var upscaleActive = false
+    var aiFrameGen = false           // الفريمات الوسطية جاية من ذكاء Apple
 }
 
 /// خط المعالجة الكامل على كرت الشاشة:
@@ -71,7 +72,10 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // يكتب فيه خيط الفيديو، ويقرأ منه خيط الرسم
     private let lock = NSLock()
-    private var pending: CVPixelBuffer?
+    /// فريمات ما انعرضت لسا: فريم واحد، أو [وسطي من ذكاء Apple، حقيقي] بيتعرضوا على تحديثين متتاليين.
+    private var pending: [CVPixelBuffer] = []
+    private var pendingAI = false
+    private var aiFramesSeen = 0
     private var receivedCount = 0
     private var gpuAccum: Double = 0
     private var gpuSamples = 0
@@ -122,8 +126,20 @@ final class Renderer: NSObject, MTKViewDelegate {
     /// يُستدعى من خيط المصدر لكل فريم جديد.
     func enqueue(_ pb: CVPixelBuffer) {
         lock.lock()
-        pending = pb
+        pending = [pb]            // الأحدث بيربح
+        pendingAI = false
         receivedCount += 1
+        lock.unlock()
+    }
+
+    /// فريمات ذكاء Apple: [وسطي، حقيقي]. إذا الشاشة لسا ما عرضت يلي قبلهم، منعرض الحقيقي الجديد بس.
+    func enqueueGenerated(_ frames: [CVPixelBuffer]) {
+        guard let last = frames.last else { return }
+        lock.lock()
+        pending = pending.isEmpty ? frames : [last]
+        pendingAI = true
+        receivedCount += 1
+        aiFramesSeen += 1
         lock.unlock()
     }
 
@@ -137,22 +153,24 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // معالج معايرة الألوان: نرسم خطوط الاختبار مباشرة على شاشة النظارة بدل الصورة
         if isExternal, let probe = StreamEngine.shared.caProbe {
-            lock.lock(); pending = nil; lock.unlock()
+            lock.lock(); pending.removeAll(); lock.unlock()
             drawProbe(view, probe, sbsAllowed: s.externalMode == 0)
             return
         }
         lastProbeKey = ""
 
         let limited = s.thermalAware && SystemMonitor.shared.isThermallyLimited
-        let frameGen = s.frameGen && !limited
+        var frameGen = s.frameGen && !limited
         let upscale = s.upscale && !limited
         // التصحيح اللوني للنظارة فقط؛ التلفزيون لا يحتاجه
         let applyCA = s.caEnabled && ((isExternal && s.externalMode == 0) || StreamEngine.shared.calibrationMode)
 
         lock.lock()
-        let pb = pending
-        pending = nil
+        let pb = pending.isEmpty ? nil : pending.removeFirst()
+        let fromAI = pendingAI
         lock.unlock()
+        // الفريمات الوسطية جاهزة من ذكاء Apple: ما منولّد فوقها
+        if fromAI { frameGen = false; showRealNext = false }
 
         guard let cb = queue.makeCommandBuffer() else { return }
 
@@ -389,6 +407,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard dt >= 1 else { return }
         lock.lock()
         let rec = receivedCount; receivedCount = 0
+        let ai = aiFramesSeen > 0; aiFramesSeen = 0
         let gpu = gpuSamples > 0 ? gpuAccum / Double(gpuSamples) : 0
         gpuAccum = 0; gpuSamples = 0
         lock.unlock()
@@ -399,8 +418,9 @@ final class Renderer: NSObject, MTKViewDelegate {
                                 renderSize: lastRender,
                                 gpuMs: gpu,
                                 isExternal: isExternal,
-                                frameGenActive: frameGenActive,
-                                upscaleActive: upscaleActive)
+                                frameGenActive: frameGenActive || ai,
+                                upscaleActive: upscaleActive,
+                                aiFrameGen: ai)
         presented = 0
         lastStatTime = now
         StreamEngine.shared.report(stats)
