@@ -181,6 +181,8 @@ final class StreamEngine: ObservableObject {
             // فقرات ← مقاطع حوار (اسم المتكلم لحاله)
             var segsPerBlock: [[DialogueSegment]] = []
             for b in read.blocks {
+                // أرقام ورموز بس (عداد الطلقات، المسافة): ما في شي يترجم
+                if !b.text.contains(where: { $0.isLetter }) { segsPerBlock.append([]); continue }
                 if read.kind == .map && Self.looksLikePlaceNames(b.text) { segsPerBlock.append([]); continue }
                 segsPerBlock.append(NameDetector.segments(b.lines.map(\.text)))
             }
@@ -204,7 +206,8 @@ final class StreamEngine: ObservableObject {
                 for seg in segsPerBlock[bi] {
                     let ar = translated[idx]
                     idx += 1
-                    guard let ar else { continue }
+                    // الترجمة رجعت بلا ولا حرف عربي (اسم أو كود): نخلي الأصل ظاهر
+                    guard let ar, ar.unicodeScalars.contains(where: { (0x0600...0x06FF).contains($0.value) }) else { continue }
                     if !runs.isEmpty { runs.append(ArabicRun(text: "\n", color: nil)) }
                     if let sp = seg.speaker {
                         let e = names.first { $0.original.lowercased() == sp.lowercased() }
