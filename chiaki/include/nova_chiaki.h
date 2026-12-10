@@ -105,10 +105,15 @@ int nova_session_set_login_pin(NovaSession *session, const char *pin);
 int nova_session_request_idr(NovaSession *session);
 int nova_session_go_home(NovaSession *session);
 int nova_session_goto_bed(NovaSession *session);
-/// Cancels a PSN connection attempt that is still running inside nova_session_start.
 /// How many TLS chains mbedtls could not complete and iOS verified instead (diagnostics).
 int nova_tls_system_trust_count(void);
 
+/// The last PSN request a server refused (HTTP >= 400): returns the status code (0 if none) and
+/// writes "host -> status line | a few harmless headers" into buf (diagnostics).
+int nova_last_http_error(char *buf, int len);
+void nova_clear_last_http_error(void);
+
+/// Cancels a PSN connection attempt that is still running inside nova_session_start.
 void nova_session_cancel(NovaSession *session);
 
 // Console keyboard

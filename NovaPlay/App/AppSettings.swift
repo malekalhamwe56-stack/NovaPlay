@@ -57,6 +57,10 @@ struct NovaSettings: Codable, Equatable {
     var usePresetZones = true                    // مناطق القراءة الجاهزة لكل لعبة
     var translateScreenText = true               // ترجم باقي نصوص الشاشة (القوائم والتلميحات…) بدون دبلجة
     var colorNames = true                        // لوّن أسماء الشخصيات في الترجمة
+    var subReadRate: Double = 30                 // كم مرة بالثانية تنقرأ منطقة الحوار (5…30)
+    var subAppearDelay: Double = 0.1             // كم ثانية يثبت النص قبل ما تطلع ترجمته (0 = فوري)
+    var subMinShow: Double = 1.2                 // أقل مدة تبقى فيها الترجمة على الشاشة
+    var subHold: Double = 0.7                    // كم تبقى الترجمة بعد ما يختفي النص الأصلي
     var subFontScale: Double = 1.0
     var subBgOpacity: Double = 0.72
     var subShowOriginal = true

@@ -18,8 +18,10 @@
 #include <Security/Security.h>
 #endif
 
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -138,6 +140,121 @@ int nova_tls_system_trust_count(void)
     return atomic_load(&g_system_trust_used);
 }
 
+// ───────────── diagnostics: why a PSN server refused a request ─────────────
+// With CURLOPT_FAILONERROR chiaki only logs "HTTP code 403". curl still passes every response
+// header to the header callback before giving up, so we keep the status line and a few
+// harmless headers (server, content type, CDN/firewall markers) of the last refused request.
+// Cookies, tokens and anything else are never stored.
+
+static __thread long t_hdr_code = 0;
+static __thread CURL *t_hdr_handle = NULL;
+static pthread_mutex_t g_http_err_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_http_err[900];
+static long g_http_err_code = 0;
+
+static bool nova_header_wanted(const char *line, size_t n)
+{
+    static const char *names[] = {
+        "server:", "content-type:", "content-length:", "www-authenticate:", "retry-after:",
+        "via:", "x-cache:", "x-amz", "x-psn", "x-np-", "x-request-id:", "x-envoy", "cf-ray:",
+        "x-akamai", "akamai-", "x-error", "x-reason", "x-sie", "x-sce",
+    };
+    for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+    {
+        size_t l = strlen(names[i]);
+        if(n >= l && strncasecmp(line, names[i], l) == 0)
+            return true;
+    }
+    return false;
+}
+
+static void nova_http_err_append(const char *s, size_t n)
+{
+    while(n && (s[n - 1] == '\r' || s[n - 1] == '\n' || s[n - 1] == ' '))
+        n--;
+    if(n > 160)
+        n = 160;
+    size_t used = strlen(g_http_err);
+    if(used + n + 4 >= sizeof(g_http_err))
+        return;
+    if(used)
+    {
+        memcpy(g_http_err + used, " | ", 3);
+        used += 3;
+    }
+    for(size_t i = 0; i < n; i++)
+        g_http_err[used + i] = (s[i] >= 0x20 && s[i] < 0x7f) ? s[i] : '?';
+    g_http_err[used + n] = '\0';
+}
+
+static size_t nova_header_cb(char *data, size_t size, size_t nitems, void *user)
+{
+    size_t n = size * nitems;
+    if(n >= 5 && strncmp(data, "HTTP/", 5) == 0)
+    {
+        const char *sp = memchr(data, ' ', n);
+        t_hdr_code = sp ? strtol(sp + 1, NULL, 10) : 0;
+        t_hdr_handle = user;
+        if(t_hdr_code >= 400)
+        {
+            const char *url = NULL;
+            char host[128] = "?";
+            if(curl_easy_getinfo((CURL *)user, CURLINFO_EFFECTIVE_URL, &url) == CURLE_OK && url)
+            {
+                const char *h = strstr(url, "://");
+                h = h ? h + 3 : url;
+                size_t hl = strcspn(h, "/?#");
+                if(hl >= sizeof(host))
+                    hl = sizeof(host) - 1;
+                memcpy(host, h, hl);
+                host[hl] = '\0';
+            }
+            pthread_mutex_lock(&g_http_err_lock);
+            g_http_err_code = t_hdr_code;
+            snprintf(g_http_err, sizeof(g_http_err), "%s ->", host);
+            size_t used = strlen(g_http_err);
+            g_http_err[used] = ' ';
+            g_http_err[used + 1] = '\0';
+            size_t m = n;
+            while(m && (data[m - 1] == '\r' || data[m - 1] == '\n'))
+                m--;
+            if(m > 120)
+                m = 120;
+            strncat(g_http_err, data, m);
+            pthread_mutex_unlock(&g_http_err_lock);
+        }
+        return n;
+    }
+    if(t_hdr_code >= 400 && t_hdr_handle == user && nova_header_wanted(data, n))
+    {
+        pthread_mutex_lock(&g_http_err_lock);
+        nova_http_err_append(data, n);
+        pthread_mutex_unlock(&g_http_err_lock);
+    }
+    return n;
+}
+
+int nova_last_http_error(char *buf, int len)
+{
+    pthread_mutex_lock(&g_http_err_lock);
+    long code = g_http_err_code;
+    if(buf && len > 0)
+    {
+        strncpy(buf, g_http_err, (size_t)len - 1);
+        buf[len - 1] = '\0';
+    }
+    pthread_mutex_unlock(&g_http_err_lock);
+    return (int)code;
+}
+
+void nova_clear_last_http_error(void)
+{
+    pthread_mutex_lock(&g_http_err_lock);
+    g_http_err[0] = '\0';
+    g_http_err_code = 0;
+    pthread_mutex_unlock(&g_http_err_lock);
+}
+
 // Every curl handle in chiaki's PSN code is created through this (see nova_curl_hooks.h)
 CURL *nova_curl_easy_init(void)
 {
@@ -145,7 +262,11 @@ CURL *nova_curl_easy_init(void)
     if(c && g_ca_file[0])
         curl_easy_setopt(c, CURLOPT_CAINFO, g_ca_file);
     if(c)
+    {
         curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, nova_ssl_ctx_cb);
+        curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, nova_header_cb);
+        curl_easy_setopt(c, CURLOPT_HEADERDATA, (void *)c);
+    }
     return c;
 }
 

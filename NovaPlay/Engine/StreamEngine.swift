@@ -44,6 +44,7 @@ final class StreamEngine: ObservableObject {
     private(set) var spokenLine = ""
     /// قراءة مباشرة لكل الشاشة (لشاشة المناطق).
     @Published private(set) var ocrPreview: [OCRLine] = []
+    @Published private(set) var ocrRate = 0           // قراءات الحوار الفعلية بالثانية
     var previewOCR = false {
         didSet {
             if previewOCR {
@@ -122,6 +123,7 @@ final class StreamEngine: ObservableObject {
 
     func stop() {
         source?.stop()
+        DispatchQueue.main.async { self.ocrRate = 0 }
         source = nil
         isRunning = false
         originalLine = ""
@@ -150,8 +152,21 @@ final class StreamEngine: ObservableObject {
         probeLock.lock(); latestFrame = pb; probeLock.unlock()
         let s = AppSettings.shared.current
         if s.translate || s.dub || previewOCR {
-            ocr.process(pb, layout: ZoneStore.shared.active, screenText: s.translate && s.translateScreenText)
+            let timing = SubtitleTiming(rate: s.subReadRate, appearDelay: s.subAppearDelay,
+                                        minShow: s.subMinShow, hold: s.subHold)
+            ocr.process(pb, layout: ZoneStore.shared.active, screenText: s.translate && s.translateScreenText, timing: timing)
+            publishOCRRate()
         }
+    }
+
+    private var lastRatePublish: CFAbsoluteTime = 0
+    /// مرة بالثانية: كم مرة انقرأ الحوار فعليًا (يبين بإعدادات الترجمة).
+    private func publishOCRRate() {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastRatePublish >= 1 else { return }
+        lastRatePublish = now
+        let rate = ocr.measuredRate
+        DispatchQueue.main.async { if self.ocrRate != rate { self.ocrRate = rate } }
     }
 
     // MARK: - الترجمة (على الجهاز عبر إطار Translation من آبل)

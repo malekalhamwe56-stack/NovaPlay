@@ -120,6 +120,15 @@ enum PS5Library {
         return String(cString: p)
     }
 
+    /// آخر طلب رفضه خادم سوني (رمز HTTP مع ترويسات غير حساسة) لسجل الاتصال.
+    static func lastHTTPError() -> (code: Int, text: String)? {
+        var buf = [CChar](repeating: 0, count: 900)
+        let code = Int(nova_last_http_error(&buf, Int32(buf.count)))
+        guard code > 0 else { return nil }
+        let text = buf.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        return (code, text)
+    }
+
     static func log(_ level: Int32, _ msg: String) {
         let tag: String
         switch level {

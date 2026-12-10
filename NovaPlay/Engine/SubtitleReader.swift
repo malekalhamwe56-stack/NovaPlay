@@ -46,17 +46,29 @@ struct ZoneRead: Equatable {
     var text: String { blocks.map(\.text).joined(separator: "\n") }
 }
 
-/// يقرأ النص الإنجليزي من صورة اللعبة (OCR على الجهاز) من كل منطقة بموعدها:
-/// الحوار ~7 مرات بالثانية، والباقي أبطأ. يقسم النص لفقرات ويلقط ألوانها،
-/// وينتظر حتى يثبت النص (إلا إذا انترجم قبل، فيطلع فورًا).
+/// توقيت الحوار من الإعدادات: كم مرة نقرأ، ومتى تطلع الترجمة وكم تبقى.
+struct SubtitleTiming: Equatable {
+    var rate: Double = 30          // قراءات بالثانية لمنطقة الحوار
+    var appearDelay: Double = 0.1  // كم ثانية يثبت النص قبل ما تطلع ترجمته (0 = فوري)
+    var minShow: Double = 1.2      // أقل مدة تبقى فيها الترجمة
+    var hold: Double = 0.7         // كم تبقى بعد ما يختفي النص الأصلي
+}
+
+/// يقرأ النص الإنجليزي من صورة اللعبة (OCR على الجهاز).
+/// الحوار له طابور لحاله: قراءة سريعة لحد 30 مرة بالثانية تكشف ظهور النص وتغيّره واختفاءه،
+/// وقراءة دقيقة لنفس الصورة فقط لما يتغيّر النص (هي اللي تنترجم). باقي المناطق أبطأ وعلى طابور تاني.
 final class SubtitleReader {
-    private let queue = DispatchQueue(label: "nova.ocr", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "nova.ocr", qos: .userInitiated)             // المناطق التانية والمعاينة
+    private let subQueue = DispatchQueue(label: "nova.ocr.subs", qos: .userInteractive)   // الحوار
     private let lock = NSLock()
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var busy = false
+    private var busySubs = false
     private var lastRun: [ZoneKind: CFAbsoluteTime] = [:]
     private var lastPreview: CFAbsoluteTime = 0
     private var state: [ZoneKind: ZoneState] = [:]
+    private var subs = SubsState()
+    private var readTimes: [CFAbsoluteTime] = []
     private var continuation: AsyncStream<ZoneRead>.Continuation?
 
     private struct ZoneState {
@@ -64,6 +76,20 @@ final class SubtitleReader {
         var emitted = ""
         var emittedBox: CGRect = .zero
         var empty = 0
+    }
+
+    private struct SubsState {
+        // آخر قراءة دقيقة، والقراءة السريعة اللي رافقتها (للمقارنة)
+        var anchorSig = ""
+        var anchorBlocks: [OCRBlock] = []
+        var anchorAt: CFAbsoluteTime = 0
+        // النص المرشّح والمعروض
+        var candidate = ""
+        var candidateSince: CFAbsoluteTime = 0
+        var emitted = ""
+        var emittedBox: CGRect = .zero
+        var emittedAt: CFAbsoluteTime = 0
+        var emptySince: CFAbsoluteTime = 0   // 0 = في نص ظاهر
     }
 
     private enum Job {
@@ -92,37 +118,56 @@ final class SubtitleReader {
     }
     private var _isKnown: ((OCRBlock) -> Bool)?
 
+    /// كم مرة انقرأت منطقة الحوار فعليًا بآخر ثانية.
+    var measuredRate: Int {
+        lock.lock(); defer { lock.unlock() }
+        let now = CFAbsoluteTimeGetCurrent()
+        return readTimes.filter { now - $0 <= 1 }.count
+    }
+
     func makeStream() -> AsyncStream<ZoneRead> {
         let (stream, cont) = AsyncStream<ZoneRead>.makeStream(bufferingPolicy: .bufferingNewest(8))
         lock.lock()
         continuation?.finish()
         continuation = cont
         state = [:]
+        subs = SubsState()
         lock.unlock()
         return stream
     }
 
-    func process(_ pb: CVPixelBuffer, layout: ZoneLayout, screenText: Bool) {
+    func process(_ pb: CVPixelBuffer, layout: ZoneLayout, screenText: Bool, timing: SubtitleTiming = SubtitleTiming()) {
         let now = CFAbsoluteTimeGetCurrent()
         lock.lock()
+        let words = _customWords
+        let streaming = continuation != nil
+
+        // ١) الحوار: على طابوره، بالسرعة المختارة (السماحية 15% حتى ما نفوّت إطار)
+        if streaming, !busySubs, let z = layout.zones.first(where: { $0.kind == .subtitles && $0.enabled }) {
+            let interval = 1 / min(max(timing.rate, 1), 30)
+            if now - (lastRun[.subtitles] ?? 0) >= interval * 0.85 {
+                lastRun[.subtitles] = now
+                busySubs = true
+                subQueue.async { [weak self] in self?.readSubtitles(pb, zone: z, timing: timing, words: words) }
+            }
+        }
+
+        // ٢) المعاينة وباقي المناطق: واحدة كل مرة، الأكثر تأخرًا عن موعدها
         guard !busy else { lock.unlock(); return }
-        let wantsPreview = _onPreview != nil
         var job: Job?
-        if wantsPreview && now - lastPreview > 0.4 {
+        if _onPreview != nil && now - lastPreview > 0.4 {
             job = .preview
             lastPreview = now
-        } else if continuation != nil {
-            // المنطقة الأكثر تأخرًا عن موعدها، والحوار أولًا
+        } else if streaming && screenText {
             var best: (zone: ReadZone, late: Double)?
-            for z in layout.zones where z.enabled && (z.kind == .subtitles || screenText) {
-                var late = now - (lastRun[z.kind] ?? 0) - z.kind.interval
+            for z in layout.zones where z.enabled && z.kind != .subtitles {
+                let late = now - (lastRun[z.kind] ?? 0) - z.kind.interval
                 guard late >= 0 else { continue }
-                if z.kind == .subtitles { late += 1 }
                 if late > (best?.late ?? -1) { best = (z, late) }
             }
             if let z = best?.zone {
                 let others = layout.zones
-                    .filter { $0.enabled && $0.kind != z.kind && $0.kind != .screen && ($0.kind == .subtitles || screenText) }
+                    .filter { $0.enabled && $0.kind != z.kind && $0.kind != .screen }
                     .flatMap(\.rects)
                 job = .zone(z, exclude: z.kind == .screen ? others : [])
                 lastRun[z.kind] = now
@@ -130,7 +175,6 @@ final class SubtitleReader {
         }
         guard let job else { lock.unlock(); return }
         busy = true
-        let words = _customWords
         lock.unlock()
 
         queue.async { [weak self] in
@@ -161,13 +205,110 @@ final class SubtitleReader {
         }
     }
 
+    // MARK: - الحوار
+
+    private func readSubtitles(_ pb: CVPixelBuffer, zone: ReadZone, timing: SubtitleTiming, words: [String]) {
+        let now = CFAbsoluteTimeGetCurrent()
+        // قراءة سريعة: في نص؟ وهل هو نفس آخر نص قريناه بدقة؟
+        var fast: [OCRLine] = []
+        for r in zone.rects {
+            fast += recognize(pb, region: r, minHeight: zone.kind.minTextHeight, words: [], fast: true)
+        }
+        let sig = Self.normalize(fast.map(\.text).joined(separator: " "))
+
+        lock.lock()
+        let anchor = subs.anchorSig, anchorAt = subs.anchorAt, anchorBlocks = subs.anchorBlocks
+        lock.unlock()
+
+        var blocks: [OCRBlock]
+        var newAnchor = false
+        if sig.count < 2 {
+            blocks = []
+        } else {
+            let sim = anchor.isEmpty ? 0 : Self.similarity(sig, anchor)
+            let sameLength = abs(sig.count - anchor.count) < 4
+            let fresh = now - anchorAt < 1.0
+            if sim >= 0.9 && sameLength && (fresh || sim >= 0.98) {
+                blocks = anchorBlocks
+            } else {
+                // نص جديد أو تغيّر: قراءة دقيقة لنفس الصورة، هي اللي تنترجم
+                var lines: [OCRLine] = []
+                for r in zone.rects {
+                    lines += recognize(pb, region: r, minHeight: zone.kind.minTextHeight, words: words)
+                }
+                blocks = Self.group(lines, kind: .subtitles).map { makeBlock($0, kind: .subtitles, pb: pb) }
+                newAnchor = true
+            }
+        }
+
+        lock.lock()
+        if sig.count < 2 {
+            subs.anchorSig = ""; subs.anchorBlocks = []; subs.anchorAt = 0
+        } else if newAnchor {
+            subs.anchorSig = sig; subs.anchorBlocks = blocks; subs.anchorAt = now
+        }
+        handleSubs(blocks, now: now, timing: timing, known: _isKnown)
+        readTimes.append(now)
+        if readTimes.count > 40 { readTimes.removeFirst(readTimes.count - 40) }
+        busySubs = false
+        lock.unlock()
+    }
+
+    /// يُستدعى والقفل مأخوذ. التوقيت بالثواني، مش بعدد القراءات، فما يتأثر بسرعة القراءة.
+    private func handleSubs(_ blocks: [OCRBlock], now: CFAbsoluteTime, timing: SubtitleTiming, known: ((OCRBlock) -> Bool)?) {
+        let n = Self.normalize(blocks.map(\.text).joined(separator: " "))
+        if n.count < 2 {
+            if subs.emptySince == 0 { subs.emptySince = now }
+            subs.candidate = ""
+            // حد أدنى صغير حتى ما ترمش الترجمة إذا فاتت قراءة وحدة
+            if !subs.emitted.isEmpty,
+               now - subs.emptySince >= max(timing.hold, 0.15),
+               now - subs.emittedAt >= timing.minShow {
+                subs.emitted = ""
+                subs.emittedBox = .zero
+                continuation?.yield(ZoneRead(kind: .subtitles, blocks: []))
+            }
+            return
+        }
+        subs.emptySince = 0
+        if n != subs.candidate {
+            subs.candidate = n
+            subs.candidateSince = now
+        }
+        let isKnown = known.map { k in blocks.allSatisfy(k) } ?? false
+        guard isKnown || now - subs.candidateSince >= timing.appearDelay else { return }
+        let box = blocks.dropFirst().reduce(blocks[0].box) { $0.union($1.box) }
+        let moved = abs(box.midX - subs.emittedBox.midX) + abs(box.midY - subs.emittedBox.midY) > 0.02
+        if n != subs.emitted || moved {
+            subs.emitted = n
+            subs.emittedBox = box
+            subs.emittedAt = now
+            continuation?.yield(ZoneRead(kind: .subtitles, blocks: blocks))
+        }
+    }
+
+    /// تشابه نصين (أزواج الحروف، 0…1): القراءة السريعة تغلط بحرف أو حرفين بين صورة وصورة.
+    static func similarity(_ a: String, _ b: String) -> Double {
+        if a == b { return 1 }
+        let x = Array(a), y = Array(b)
+        guard x.count > 1, y.count > 1 else { return 0 }
+        var pairs: [String: Int] = [:]
+        for i in 0..<(x.count - 1) { pairs[String([x[i], x[i + 1]]), default: 0] += 1 }
+        var common = 0
+        for i in 0..<(y.count - 1) {
+            let k = String([y[i], y[i + 1]])
+            if let c = pairs[k], c > 0 { common += 1; pairs[k] = c - 1 }
+        }
+        return Double(2 * common) / Double(x.count + y.count - 2)
+    }
+
     /// يُستدعى والقفل مأخوذ.
     private func handle(_ kind: ZoneKind, _ blocks: [OCRBlock], known: ((OCRBlock) -> Bool)?) {
         var st = state[kind] ?? ZoneState()
         let n = Self.normalize(blocks.map(\.text).joined(separator: " "))
         if n.count < 2 {
             st.empty += 1
-            // الحوار يختفي بعد ~0.75 ثانية بلا نص، والباقي بعد قراءتين فاضيتين
+            // المناطق التانية (الحوار له handleSubs): تختفي بعد قراءتين فاضيتين
             if st.empty == (kind == .subtitles ? 5 : 2), !st.emitted.isEmpty {
                 st.emitted = ""
                 st.emittedBox = .zero
@@ -195,7 +336,7 @@ final class SubtitleReader {
     // MARK: - القراءة
 
     /// نقص المنطقة من الصورة ونقرأها، ثم نرجع أماكن الأسطر بنسب من الصورة كاملة.
-    private func recognize(_ pb: CVPixelBuffer, region raw: NormRect, minHeight: Double, words: [String]) -> [OCRLine] {
+    private func recognize(_ pb: CVPixelBuffer, region raw: NormRect, minHeight: Double, words: [String], fast: Bool = false) -> [OCRLine] {
         let r = raw.clampedLoose()
         let W = CGFloat(CVPixelBufferGetWidth(pb)), H = CGFloat(CVPixelBufferGetHeight(pb))
         // CIImage أصله أسفل اليسار، ومنطقتنا أصلها أعلى اليسار
@@ -206,16 +347,16 @@ final class SubtitleReader {
             .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
 
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = fast ? .fast : .accurate
         request.recognitionLanguages = ["en-US"]
-        request.usesLanguageCorrection = true
+        request.usesLanguageCorrection = !fast
         if !words.isEmpty { request.customWords = words }
         request.minimumTextHeight = Float(min(0.5, minHeight / max(r.h, 0.03)))
 
         let handler = VNImageRequestHandler(ciImage: image, options: [.ciContext: ciContext])
         do { try handler.perform([request]) } catch { return [] }
         return (request.results ?? []).compactMap { obs -> OCRLine? in
-            guard let c = obs.topCandidates(1).first, c.confidence > 0.45 else { return nil }
+            guard let c = obs.topCandidates(1).first, c.confidence > (fast ? 0.3 : 0.45) else { return nil }
             let b = obs.boundingBox   // نسبة من المنطقة، أصلها أسفل اليسار
             let box = CGRect(x: r.x + b.minX * r.w,
                              y: r.y + (1 - b.maxY) * r.h,

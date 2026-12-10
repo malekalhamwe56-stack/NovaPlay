@@ -71,7 +71,7 @@ enum ZoneKind: String, Codable, CaseIterable, Identifiable {
     /// كل كم ثانية تنقرا: الحوار بسرعة، والباقي أبطأ لتوفير المعالج.
     var interval: Double {
         switch self {
-        case .subtitles: return 0.15
+        case .subtitles: return 1.0 / 30   // الحوار له طابور وسرعة من الإعدادات (SubtitleTiming)
         case .screen: return 0.8
         default: return 0.5
         }

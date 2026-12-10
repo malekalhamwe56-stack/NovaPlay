@@ -69,6 +69,7 @@ final class PS5StreamSource: StreamSource {
     private var task: Task<Void, Never>?
     private var gameWatcher: Task<Void, Never>?
     private var stopped = false
+    private var psnRetried = false
     /// الإنشاء والبدء والتحرير على طابور واحد: البدء عبر PSN قد يستغرق ثواني، والتحرير ينتظره.
     private let sessionQueue = DispatchQueue(label: "nova.ps5.session", qos: .userInitiated)
 
@@ -130,6 +131,7 @@ final class PS5StreamSource: StreamSource {
     func start() {
         PS5Library.ensureInitialized()
         ConnectionLog.clear()
+        psnRetried = false
         let link = PS5Link.shared
         link.consoleName = name
         link.psnStep = ""
@@ -150,6 +152,8 @@ final class PS5StreamSource: StreamSource {
                 // خوادم سوني توقظ الجهاز وتفتح الطريق إليه، لا نحتاج إيقاظًا يدويًا
                 do {
                     let token = try await PSNAccount.shared.validToken()
+                    let check = await PSNAccount.shared.tokenCheck(token)
+                    ConnectionLog.add("psn token check: \(check)")
                     if Task.isCancelled || self.stopped { return }
                     await MainActor.run { link.state = .connecting }
                     self.openSession(psnToken: token)
@@ -426,15 +430,73 @@ final class PS5StreamSource: StreamSource {
         }
         let isPSN = route == .psn
         sessionQueue.async { [weak self] in
+            if isPSN { nova_clear_last_http_error() }
             let started = nova_session_start(s)
             ConnectionLog.add("session_start: \(started) \(PS5Library.errorText(started))")
-            if isPSN { ConnectionLog.add("tls: chains verified by iOS = \(nova_tls_system_trust_count())") }
-            guard started != 0, self?.stopped == false else { return }
-            DispatchQueue.main.async {
-                PS5Link.shared.state = .failed(isPSN
-                    ? "تعذر الوصول عبر خوادم PlayStation (\(PS5Library.errorText(started))). تأكد أن الجهاز مسجّل على نفس الحساب وأن «البقاء متصلًا بالإنترنت» مفعّل."
-                    : PS5Library.errorText(started))
+            var refused: Int?
+            if isPSN {
+                ConnectionLog.add("tls: chains verified by iOS = \(nova_tls_system_trust_count())")
+                if let e = PS5Library.lastHTTPError() {
+                    ConnectionLog.add("psn refused: \(e.text)")
+                    refused = e.code
+                }
+            }
+            guard started != 0, let self, !self.stopped else { return }
+            // سوني رفضت الإذن: نجدد تسجيل الدخول ونعيد المحاولة مرة واحدة تلقائيًا
+            if isPSN, let code = refused, code == 401 || code == 403, !self.psnRetried {
+                self.psnRetried = true
+                ConnectionLog.add("psn: HTTP \(code), refreshing the sign-in and retrying once")
+                DispatchQueue.main.async { self.retryPSNWithFreshToken() }
+                return
+            }
+            Task { [weak self] in
+                guard let self else { return }
+                let message = await self.psnFailureMessage(started: started, isPSN: isPSN, refused: refused)
+                await MainActor.run { PS5Link.shared.state = .failed(message) }
             }
         }
+    }
+
+    /// يحرر الجلسة الفاشلة ويعيد الاتصال عبر PSN برمز دخول جديد من سوني.
+    private func retryPSNWithFreshToken() {
+        guard !stopped else { return }
+        let s = session
+        session = nil
+        let ref = selfRef
+        selfRef = nil
+        sessionQueue.async {
+            if let s { nova_session_free(s) }
+            ref?.release()
+        }
+        PS5Link.shared.psnStep = "تجديد تسجيل الدخول إلى PlayStation…"
+        task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let token = try await PSNAccount.shared.validToken(forceRefresh: true)
+                let check = await PSNAccount.shared.tokenCheck(token)
+                ConnectionLog.add("psn token check (refreshed): \(check)")
+                if Task.isCancelled || self.stopped { return }
+                self.openSession(psnToken: token)
+            } catch {
+                ConnectionLog.add("PSN token refresh: \(error.localizedDescription)")
+                await MainActor.run { PS5Link.shared.state = .failed(error.localizedDescription) }
+            }
+        }
+    }
+
+    private func psnFailureMessage(started: Int32, isPSN: Bool, refused: Int?) async -> String {
+        guard isPSN else { return PS5Library.errorText(started) }
+        var text: String
+        if let code = refused, code == 401 || code == 403 {
+            text = "خوادم PlayStation رفضت الإذن (\(code)) حتى بعد تجديد الدخول. جرّب تسجيل الخروج من حساب PlayStation في الإعدادات ثم الدخول من جديد."
+        } else {
+            text = "تعذر الوصول عبر خوادم PlayStation (\(PS5Library.errorText(started))). تأكد أن الجهاز مسجّل على نفس الحساب وأن «البقاء متصلًا بالإنترنت» مفعّل."
+        }
+        // مع «فرض الاتصال عبر الإنترنت»: إن كان الجهاز يرد على الشبكة نفسها فالأسهل الاتصال المباشر
+        if settings.remoteForce, let local = await PS5Discovery.query(host: console.host, timeout: 1.2) {
+            ConnectionLog.add("lan query \(console.host) -> \(local.awake ? "awake" : "rest") (after psn failure)")
+            text += "\n\nجهازك ظاهر على نفس الشبكة: أطفئ «فرض الاتصال عبر الإنترنت» من الإعدادات ليتصل مباشرة."
+        }
+        return text
     }
 }

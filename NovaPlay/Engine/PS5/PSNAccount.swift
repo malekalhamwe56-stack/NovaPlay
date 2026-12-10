@@ -85,10 +85,10 @@ final class PSNAccount: ObservableObject {
         stored = nil
     }
 
-    /// رمز صالح، يُجدَّد تلقائيًا إذا قارب على الانتهاء.
-    func validToken() async throws -> String {
+    /// رمز صالح، يُجدَّد تلقائيًا إذا قارب على الانتهاء (أو دائمًا مع forceRefresh).
+    func validToken(forceRefresh: Bool = false) async throws -> String {
         guard var s = stored else { throw PSNError.notSignedIn }
-        if s.expiry.timeIntervalSinceNow > 120 { return s.accessToken }
+        if !forceRefresh && s.expiry.timeIntervalSinceNow > 120 { return s.accessToken }
         let t = try await tokenRequest(["grant_type": "refresh_token", "refresh_token": s.refreshToken])
         s.accessToken = t.access
         if !t.refresh.isEmpty { s.refreshToken = t.refresh }
@@ -124,6 +124,40 @@ final class PSNAccount: ObservableObject {
             throw PSNError.badResponse(String(data: data, encoding: .utf8)?.prefix(120).description ?? "")
         }
         return (access, obj["refresh_token"] as? String ?? "", obj["expires_in"] as? Int ?? 3600)
+    }
+
+    /// للتشخيص فقط: يسأل سوني إن كان الرمز صالحًا ويحمل صلاحيات اللعب عن بعد.
+    /// لا يُكتب الرمز نفسه ولا رقم الحساب في السجل.
+    func tokenCheck(_ token: String) async -> String {
+        var req = URLRequest(url: Auth.tokenURL.appendingPathComponent(token))
+        req.setValue(Auth.basicHeader, forHTTPHeaderField: "Authorization")
+        req.timeoutInterval = 6
+        let local = Int((stored?.expiry.timeIntervalSinceNow ?? 0) / 60)
+        let reply = try? await URLSession.shared.data(for: req)
+        guard let reply else { return "no reply, local=\(local)m" }
+        let (data, resp) = reply
+        var parts = ["HTTP \((resp as? HTTPURLResponse)?.statusCode ?? 0)", "local=\(local)m"]
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return parts.joined(separator: " ")
+        }
+        let scopes: String
+        if let s = obj["scopes"] as? String { scopes = s }
+        else if let a = obj["scopes"] as? [String] { scopes = a.joined(separator: " ") }
+        else if let s = obj["scope"] as? String { scopes = s }
+        else { scopes = "" }
+        if scopes.isEmpty {
+            parts.append("scopes=?")
+        } else {
+            parts.append("push=" + (scopes.contains("pushNotification:webSocket.desktop.connect") ? "yes" : "NO"))
+            parts.append("session=" + (scopes.contains("sessionManager:remotePlaySession.system.update") ? "yes" : "NO"))
+        }
+        if let exp = obj["expiration"] as? String { parts.append("expires=\(exp)") }
+        for key in ["country_code", "country", "region", "error", "error_description"] {
+            if let v = obj[key] as? String, !v.isEmpty { parts.append("\(key)=\(v.prefix(60))") }
+        }
+        let hidden: Set<String> = ["user_id", "dcim_id", "online_id", "access_token", "refresh_token", "account_id", "device_id"]
+        parts.append("keys=" + obj.keys.filter { !hidden.contains($0) }.sorted().joined(separator: ","))
+        return parts.joined(separator: " ")
     }
 
     private func fetchUserID(accessToken: String) async throws -> String {

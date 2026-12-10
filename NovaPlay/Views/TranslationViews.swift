@@ -458,7 +458,12 @@ struct TranslationSettingsView: View {
     @EnvironmentObject var settings: AppSettings
     @ObservedObject private var names = NameGlossary.shared
     @ObservedObject private var zones = ZoneStore.shared
+    @ObservedObject private var engine = StreamEngine.shared
     @State private var memoryCount = 0
+
+    static func seconds(_ v: Double) -> String {
+        v < 0.05 ? "بدون" : String(format: "%.1f ثانية", v)
+    }
 
     var body: some View {
         Form {
@@ -491,6 +496,40 @@ struct TranslationSettingsView: View {
                 Text(settings.value.subInPlace
                      ? "كل جملة بتنكتب بالعربي فوق الإنجليزي بمكانه، بنفس لون الخط والخلفية، فبتبين كأنها من اللعبة."
                      : "الحوار بفقاعة بالمكان يلي بتختاره، وباقي النصوص بمكانها.")
+            }
+
+            Section {
+                VStack(alignment: .leading) {
+                    Text("سرعة القراءة: \(Int(settings.value.subReadRate)) مرة بالثانية")
+                    Slider(value: $settings.value.subReadRate, in: 5...30, step: 1)
+                }
+                if engine.isRunning && engine.ocrRate > 0 {
+                    LabeledContent("القراءة الفعلية هلق", value: "\(engine.ocrRate) مرة بالثانية")
+                }
+                VStack(alignment: .leading) {
+                    Text("سرعة الظهور: " + (settings.value.subAppearDelay < 0.025
+                                             ? "فوري"
+                                             : "بعد \(Int((settings.value.subAppearDelay * 1000).rounded())) ملّي ثانية"))
+                    Slider(value: $settings.value.subAppearDelay, in: 0...0.6, step: 0.05)
+                }
+                VStack(alignment: .leading) {
+                    Text("أقل مدة على الشاشة: " + Self.seconds(settings.value.subMinShow))
+                    Slider(value: $settings.value.subMinShow, in: 0...4, step: 0.1)
+                }
+                VStack(alignment: .leading) {
+                    Text("تضل بعد ما يختفي الإنجليزي: " + Self.seconds(settings.value.subHold))
+                    Slider(value: $settings.value.subHold, in: 0...5, step: 0.1)
+                }
+                Button("رجّع التوقيت للأساسي") {
+                    settings.value.subReadRate = 30
+                    settings.value.subAppearDelay = 0.1
+                    settings.value.subMinShow = 1.2
+                    settings.value.subHold = 0.7
+                }
+            } header: {
+                Text("سرعة الترجمة وتوقيتها")
+            } footer: {
+                Text("القراءة الأسرع بتلقط الجملة أول ما تطلع، بس بتصرف بطارية أكتر وبتسخّن الجهاز شوي. «سرعة الظهور» كم لازم يثبت النص قبل ما تطلع ترجمته: فوري أسرع، والأبطأ بيمنع ترجمة نص لسا عم يطلع. الجمل يلي انترجمت قبل بتطلع فورًا دايمًا.")
             }
 
             Section {
