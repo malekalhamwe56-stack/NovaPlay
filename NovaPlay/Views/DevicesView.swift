@@ -373,12 +373,24 @@ private struct PSNAccountCard: View {
                 IconTile(text: "PSN", color: Theme.violet, size: 40, filled: psn.isSignedIn)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("حساب PlayStation Network").font(.subheadline.weight(.semibold))
-                    Text(psn.isSignedIn ? "مسجّل الدخول · اللعب من أي مكان متاح" : "سجّل الدخول للعب من أي مكان بدون إعداد الراوتر")
-                        .font(.caption).foregroundStyle(Theme.muted)
+                    Text(psn.needsRelogin ? "سجّل الدخول من جديد ليشتغل اللعب من أي مكان"
+                         : psn.isSignedIn ? "مسجّل الدخول · اللعب من أي مكان متاح" : "سجّل الدخول للعب من أي مكان بدون إعداد الراوتر")
+                        .font(.caption).foregroundStyle(psn.needsRelogin ? Color.orange : Theme.muted)
                 }
                 Spacer()
             }
-            if psn.isSignedIn {
+            if psn.needsRelogin {
+                Button {
+                    psn.signOut()
+                    showLogin = true
+                } label: {
+                    Text("تسجيل دخول جديد").bold().foregroundStyle(Theme.bg)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Theme.brandGradient, in: RoundedRectangle(cornerRadius: 12))
+                }
+                Text("الدخول القديم بيجيب الأجهزة بس سوني بترفض فيه الاتصال عن بعد (403). الدخول الجديد بيصلّحها، ومرة وحدة بس.")
+                    .font(.caption).foregroundStyle(Theme.muted)
+            } else if psn.isSignedIn {
                 HStack(spacing: 10) {
                     Button {
                         loading = true; message = nil

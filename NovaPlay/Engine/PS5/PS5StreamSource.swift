@@ -150,6 +150,22 @@ final class PS5StreamSource: StreamSource {
 
             if route == .psn {
                 // خوادم سوني توقظ الجهاز وتفتح الطريق إليه، لا نحتاج إيقاظًا يدويًا
+                let psn = PSNAccount.shared
+                if psn.needsRelogin {
+                    ConnectionLog.add("psn: signed in without a client duid, sign-in again needed")
+                    await MainActor.run {
+                        link.state = .failed("لازم تسجّل دخول PlayStation من جديد مرة وحدة: الدخول القديم بالتطبيق ما بيسمح فيه سوني للعب عن بعد. من تبويب «الأجهزة» › بطاقة حساب PlayStation، اضغط «تسجيل دخول جديد».")
+                    }
+                    return
+                }
+                let wait = psn.cooldownRemaining
+                if wait > 0 {
+                    ConnectionLog.add("psn: cooldown active, \(wait)s left (Sony asked to wait after a 403)")
+                    await MainActor.run {
+                        link.state = .failed("سوني طلبت الانتظار قبل المحاولة عبر الإنترنت. جرّب بعد \(max(1, (wait + 59) / 60)) دقيقة؛ المحاولة قبلها بتطوّل الانتظار.")
+                    }
+                    return
+                }
                 do {
                     let token = try await PSNAccount.shared.validToken()
                     let check = await PSNAccount.shared.tokenCheck(token)
@@ -439,13 +455,19 @@ final class PS5StreamSource: StreamSource {
                 if let e = PS5Library.lastHTTPError() {
                     ConnectionLog.add("psn refused: \(e.text)")
                     refused = e.code
+                    // سوني بتحدد كم لازم نستنى بعد الرفض: نحترمه
+                    if e.code == 403, let minWait = Self.retryInterval(in: e.text) {
+                        PSNAccount.shared.noteRefused(retryMinSeconds: minWait)
+                        ConnectionLog.add("psn: waiting \(minWait)s before the next internet attempt")
+                    }
                 }
             }
             guard started != 0, let self, !self.stopped else { return }
-            // سوني رفضت الإذن: نجدد تسجيل الدخول ونعيد المحاولة مرة واحدة تلقائيًا
-            if isPSN, let code = refused, code == 401 || code == 403, !self.psnRetried {
+            // الرمز انتهى (401): نجدد تسجيل الدخول ونعيد المحاولة مرة واحدة.
+            // 403 ما بينعاد فورًا: سوني بتطوّل الحظر إذا عدنا قبل الوقت يلي طلبته.
+            if isPSN, refused == 401, !self.psnRetried {
                 self.psnRetried = true
-                ConnectionLog.add("psn: HTTP \(code), refreshing the sign-in and retrying once")
+                ConnectionLog.add("psn: HTTP 401, refreshing the sign-in and retrying once")
                 DispatchQueue.main.async { self.retryPSNWithFreshToken() }
                 return
             }
@@ -484,11 +506,23 @@ final class PS5StreamSource: StreamSource {
         }
     }
 
+    /// يقرأ X-PSN-RETRY-INTERVAL-MIN (ثواني) من ترويسات الرفض.
+    static func retryInterval(in text: String) -> Int? {
+        guard let r = text.range(of: "X-PSN-RETRY-INTERVAL-MIN:", options: .caseInsensitive) else { return nil }
+        let digits = text[r.upperBound...].drop { $0 == " " }.prefix { $0.isNumber }
+        return Int(digits)
+    }
+
     private func psnFailureMessage(started: Int32, isPSN: Bool, refused: Int?) async -> String {
         guard isPSN else { return PS5Library.errorText(started) }
         var text: String
-        if let code = refused, code == 401 || code == 403 {
-            text = "خوادم PlayStation رفضت الإذن (\(code)) حتى بعد تجديد الدخول. جرّب تسجيل الخروج من حساب PlayStation في الإعدادات ثم الدخول من جديد."
+        if refused == 403 {
+            let wait = PSNAccount.shared.cooldownRemaining
+            text = "خوادم PlayStation رفضت الاتصال (403)"
+                + (wait > 0 ? " وطلبت الانتظار \(max(1, (wait + 59) / 60)) دقيقة قبل المحاولة الجاية." : ".")
+                + " إذا تكرر بعد الانتظار، سجّل خروج من حساب PlayStation وادخل من جديد."
+        } else if refused == 401 {
+            text = "سوني رفضت تسجيل الدخول (401) حتى بعد تجديده. سجّل خروج من حساب PlayStation وادخل من جديد."
         } else {
             text = "تعذر الوصول عبر خوادم PlayStation (\(PS5Library.errorText(started))). تأكد أن الجهاز مسجّل على نفس الحساب وأن «البقاء متصلًا بالإنترنت» مفعّل."
         }
