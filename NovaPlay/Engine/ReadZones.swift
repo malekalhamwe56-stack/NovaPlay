@@ -260,10 +260,10 @@ final class ZoneStore: ObservableObject {
 
     private let storeKey = "nova.zones.v1"
     private let lock = NSLock()
-    private var _game: ZoneLayout = .generic
-    private var _general: ZoneLayout = .general
-    private var _hasGame = false
-    private var _key: String?
+    private var snapGame: ZoneLayout = .generic
+    private var snapGeneral: ZoneLayout = .general
+    private var snapHasGame = false
+    private var snapKey: String?
 
     private struct Stored: Codable {
         var custom: [String: ZoneLayout]
@@ -362,7 +362,7 @@ final class ZoneStore: ObservableObject {
     var active: ZoneLayout {
         let usePresets = AppSettings.shared.current.usePresetZones
         lock.lock(); defer { lock.unlock() }
-        return _hasGame && usePresets ? _game : _general
+        return snapHasGame && usePresets ? snapGame : snapGeneral
     }
 
     /// الهدف الذي يُقرأ منه الآن.
@@ -373,7 +373,7 @@ final class ZoneStore: ObservableObject {
     func refresh() {
         let g = layout(for: .game), gen = general, has = hasGame, key = gameKey
         lock.lock()
-        _game = g; _general = gen; _hasGame = has; _key = key
+        snapGame = g; snapGeneral = gen; snapHasGame = has; snapKey = key
         lock.unlock()
     }
 
@@ -410,7 +410,7 @@ final class ZoneStore: ObservableObject {
         let ui = UIImage(cgImage: cg)
         if let data = ui.jpegData(compressionQuality: 0.8) {
             try? data.write(to: Self.framesDir.appendingPathComponent(Self.fileName("last")))
-            lock.lock(); let key = _key; lock.unlock()
+            lock.lock(); let key = snapKey; lock.unlock()
             if let key { try? data.write(to: Self.framesDir.appendingPathComponent(Self.fileName(key))) }
         }
         DispatchQueue.main.async { self.lastFrame = ui }
