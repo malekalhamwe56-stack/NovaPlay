@@ -198,6 +198,10 @@ struct StreamView: View {
         let src = "\(Int(st.inputSize.height))p"
         let screen = Int(st.outputSize.height)
         let render = Int(st.renderSize.height)
+        if st.aiUpscale {
+            let h = Int(st.inputSize.height)
+            return "\(h / 2)p → \(h >= 2100 ? "4K" : "\(h)p") AI → شاشة \(screen)p"
+        }
         guard st.upscaleActive, render > screen + 40 else { return "\(src) → \(screen)p" }
         let r = render >= 2100 ? "4K" : "\(render)p"
         return "\(src) → \(r) → شاشة \(screen)p"

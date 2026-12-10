@@ -154,6 +154,14 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .disabled(!settings.value.upscale)
+                Toggle(isOn: $settings.value.appleUpscale) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("ترقية لـ 4K بذكاء Apple (تجريبي)")
+                        Text("نموذج على المحرك العصبي بيرجّع تفاصيل بدل ما ينعّم بس. بيفحص جهازك أول اللعب وبيرجع لـ MetalFX إذا ما لحّق.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .disabled(!settings.value.upscale)
                 Toggle("توليد الفريمات", isOn: $settings.value.frameGen)
                 Toggle(isOn: $settings.value.appleFrameGen) {
                     VStack(alignment: .leading, spacing: 2) {

@@ -74,8 +74,8 @@ final class StreamEngine: ObservableObject {
     private let renderers = NSHashTable<Renderer>.weakObjects()
 
     let ocr = SubtitleReader()
-    /// توليد الفريمات بذكاء Apple (تجريبي): بيفحص الجهاز أول كل جلسة وبيرجع للعادي إذا ما لحّق.
-    let appleFG = AppleFrameGen()
+    /// ذكاء Apple للفيديو (تجريبي): توليد فريمات وترقية لـ 4K، بيفحص الجهاز أول كل جلسة وبيرجع للعادي إذا ما لحّق.
+    let appleAI = AppleVideoAI()
     let dubber = ArabicDubber()
 
     private var calibrationTimer: DispatchSourceTimer?
@@ -85,8 +85,8 @@ final class StreamEngine: ObservableObject {
         dubber.onSpeakingChanged = { [weak self] speaking in
             self?.source?.setDucked(speaking)
         }
-        appleFG.deliver = { [weak self] frames, generated in
-            self?.broadcast(frames, generated: generated)
+        appleAI.deliver = { [weak self] frames, generated, upscaled in
+            self?.broadcast(frames, generated: generated, upscaled: upscaled)
         }
     }
 
@@ -107,14 +107,11 @@ final class StreamEngine: ObservableObject {
         for r in list { r.enqueue(pb) }
     }
 
-    private func broadcast(_ frames: [CVPixelBuffer], generated: Bool) {
-        guard let last = frames.last else { return }
+    private func broadcast(_ frames: [CVPixelBuffer], generated: Bool, upscaled: Bool) {
         renderersLock.lock()
         let list = renderers.allObjects
         renderersLock.unlock()
-        for r in list {
-            if generated { r.enqueueGenerated(frames) } else { r.enqueue(last) }
-        }
+        for r in list { r.enqueue(frames, generated: generated, upscaled: upscaled) }
     }
 
     func report(_ s: RenderStats) {
@@ -138,7 +135,7 @@ final class StreamEngine: ObservableObject {
 
     func stop() {
         source?.stop()
-        appleFG.reset()
+        appleAI.reset()
         DispatchQueue.main.async { self.ocrRate = 0 }
         source = nil
         isRunning = false
@@ -166,8 +163,10 @@ final class StreamEngine: ObservableObject {
         if calibrationMode { return }
         let s = AppSettings.shared.current
         let hot = s.thermalAware && ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-        // ذكاء Apple بيسلّم الفريم بنفسه (بعد ما يولّد الوسطي)، وإلا منعرضه مباشرة
-        if !(s.appleFrameGen && s.frameGen && !hot && appleFG.submit(pb)) { broadcast(pb) }
+        // ذكاء Apple بيسلّم الفريم بنفسه (بعد ما يولّد الوسطي أو يرقّيه)، وإلا منعرضه مباشرة
+        let want = AppleVideoAI.Want(frames: s.appleFrameGen && s.frameGen, upscale: s.appleUpscale && s.upscale)
+        let viaAI = (want.frames || want.upscale) && !hot && appleAI.submit(pb, want: want)
+        if !viaAI { broadcast(pb) }
         probeLock.lock(); latestFrame = pb; probeLock.unlock()
         if s.translate || s.dub || previewOCR {
             let timing = SubtitleTiming(rate: s.subReadRate, appearDelay: s.subAppearDelay,

@@ -53,6 +53,7 @@ struct RenderStats: Equatable {
     var frameGenActive = false
     var upscaleActive = false
     var aiFrameGen = false           // الفريمات الوسطية جاية من ذكاء Apple
+    var aiUpscale = false            // الصورة مرقّاة لـ 4K بذكاء Apple
 }
 
 /// خط المعالجة الكامل على كرت الشاشة:
@@ -76,6 +77,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private var pending: [CVPixelBuffer] = []
     private var pendingAI = false
     private var aiFramesSeen = 0
+    private var aiUpscaleSeen = 0
     private var receivedCount = 0
     private var gpuAccum: Double = 0
     private var gpuSamples = 0
@@ -125,21 +127,18 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     /// يُستدعى من خيط المصدر لكل فريم جديد.
     func enqueue(_ pb: CVPixelBuffer) {
-        lock.lock()
-        pending = [pb]            // الأحدث بيربح
-        pendingAI = false
-        receivedCount += 1
-        lock.unlock()
+        enqueue([pb], generated: false, upscaled: false)
     }
 
-    /// فريمات ذكاء Apple: [وسطي، حقيقي]. إذا الشاشة لسا ما عرضت يلي قبلهم، منعرض الحقيقي الجديد بس.
-    func enqueueGenerated(_ frames: [CVPixelBuffer]) {
+    /// فريمات ذكاء Apple: [وسطي، حقيقي] أو فريم مرقّى. إذا الشاشة لسا ما عرضت يلي قبلهم، منعرض الحقيقي الجديد بس.
+    func enqueue(_ frames: [CVPixelBuffer], generated: Bool, upscaled: Bool) {
         guard let last = frames.last else { return }
         lock.lock()
-        pending = pending.isEmpty ? frames : [last]
-        pendingAI = true
+        pending = generated && pending.isEmpty ? frames : [last]   // الأحدث بيربح
+        pendingAI = generated
         receivedCount += 1
-        aiFramesSeen += 1
+        if generated { aiFramesSeen += 1 }
+        if upscaled { aiUpscaleSeen += 1 }
         lock.unlock()
     }
 
@@ -408,6 +407,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         lock.lock()
         let rec = receivedCount; receivedCount = 0
         let ai = aiFramesSeen > 0; aiFramesSeen = 0
+        let aiUp = aiUpscaleSeen > 0; aiUpscaleSeen = 0
         let gpu = gpuSamples > 0 ? gpuAccum / Double(gpuSamples) : 0
         gpuAccum = 0; gpuSamples = 0
         lock.unlock()
@@ -420,7 +420,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                                 isExternal: isExternal,
                                 frameGenActive: frameGenActive || ai,
                                 upscaleActive: upscaleActive,
-                                aiFrameGen: ai)
+                                aiFrameGen: ai,
+                                aiUpscale: aiUp)
         presented = 0
         lastStatTime = now
         StreamEngine.shared.report(stats)
