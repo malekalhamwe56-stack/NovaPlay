@@ -52,7 +52,11 @@ struct NovaSettings: Codable, Equatable {
     var ocrRegion = NormRect.bottom              // المنطقة التي تُقرأ منها الترجمة
     var subPhonePos = NormPoint(x: 0.5, y: 0.86) // مكان الترجمة على الآيفون
     var subGlassesPos = NormPoint(x: 0.5, y: 0.8)// مكان الترجمة داخل النظارة (من مساحة العين)
-    var subCoverOriginal = false                 // اعرض الترجمة فوق النص الإنجليزي مكانه بالضبط
+    var subCoverOriginal = false                 // (قديم) الفقاعة فوق النص الإنجليزي
+    var subInPlace = true                        // الترجمة مكان النص الأصلي وبنفس ألوانه (بدل الفقاعة)
+    var usePresetZones = true                    // مناطق القراءة الجاهزة لكل لعبة
+    var translateScreenText = true               // ترجم باقي نصوص الشاشة (القوائم والتلميحات…) بدون دبلجة
+    var colorNames = true                        // لوّن أسماء الشخصيات في الترجمة
     var subFontScale: Double = 1.0
     var subBgOpacity: Double = 0.72
     var subShowOriginal = true

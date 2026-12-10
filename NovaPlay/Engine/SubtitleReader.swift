@@ -2,6 +2,7 @@ import Foundation
 import Vision
 import CoreVideo
 import CoreImage
+import SwiftUI
 
 /// سطر مقروء من الشاشة، ومكانه بنسب من صورة اللعبة (الأصل أعلى اليسار).
 struct OCRLine: Equatable {
@@ -9,28 +10,66 @@ struct OCRLine: Equatable {
     var box: CGRect
 }
 
-/// نص ثابت جاهز للترجمة: الأسطر بترتيبها، ومكانها كلها على الشاشة.
-struct OCRResult: Equatable {
-    var lines: [OCRLine]
-    var text: String { lines.map(\.text).joined(separator: " ") }
-    var box: CGRect {
-        lines.dropFirst().reduce(lines.first?.box ?? .zero) { $0.union($1.box) }
-    }
-    static let empty = OCRResult(lines: [])
+struct RGB: Equatable {
+    var r: Double, g: Double, b: Double
+    var lum: Double { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+    var color: Color { Color(red: r, green: g, blue: b) }
+    static let white = RGB(r: 1, g: 1, b: 1)
+    static let black = RGB(r: 0, g: 0, b: 0)
 }
 
-/// يقرأ النص الإنجليزي من صورة اللعبة (OCR على الجهاز) 4 مرات في الثانية، من المنطقة التي يحددها اللاعب،
-/// وينتظر حتى يثبت السطر (لتجنب ترجمة نص ما زال يُكتب حرفًا حرفًا).
+/// ألوان النص الأصلي: لون الخط، ولون الخلفية حوله، وهل الخلفية سادة (مربع/قائمة) أم مشهد اللعبة.
+struct TextStyle: Equatable {
+    var text: RGB
+    var bg: RGB
+    var solid: Bool
+    static let fallback = TextStyle(text: .white, bg: RGB(r: 0.06, g: 0.06, b: 0.06), solid: false)
+}
+
+enum BlockAlign: Equatable { case left, center, right }
+
+/// فقرة: أسطر متتالية بنفس الشكل (جملة حوار على سطرين، أو عنصر قائمة).
+struct OCRBlock: Equatable {
+    var lines: [OCRLine]
+    var box: CGRect
+    var align: BlockAlign
+    var lineHeight: CGFloat
+    var style: TextStyle
+    var text: String { lines.map(\.text).joined(separator: " ") }
+}
+
+/// قراءة ثابتة من منطقة واحدة، جاهزة للترجمة. فاضية = النص اختفى.
+struct ZoneRead: Equatable {
+    var kind: ZoneKind
+    var blocks: [OCRBlock]
+    var isEmpty: Bool { blocks.isEmpty }
+    var text: String { blocks.map(\.text).joined(separator: "\n") }
+}
+
+/// يقرأ النص الإنجليزي من صورة اللعبة (OCR على الجهاز) من كل منطقة بموعدها:
+/// الحوار ~7 مرات بالثانية، والباقي أبطأ. يقسم النص لفقرات ويلقط ألوانها،
+/// وينتظر حتى يثبت النص (إلا إذا انترجم قبل، فيطلع فورًا).
 final class SubtitleReader {
     private let queue = DispatchQueue(label: "nova.ocr", qos: .userInitiated)
     private let lock = NSLock()
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var busy = false
-    private var lastRun: CFAbsoluteTime = 0
-    private var candidate = ""
-    private var lastEmitted = ""
-    private var emptyCount = 0
-    private var continuation: AsyncStream<OCRResult>.Continuation?
+    private var lastRun: [ZoneKind: CFAbsoluteTime] = [:]
+    private var lastPreview: CFAbsoluteTime = 0
+    private var state: [ZoneKind: ZoneState] = [:]
+    private var continuation: AsyncStream<ZoneRead>.Continuation?
+
+    private struct ZoneState {
+        var candidate = ""
+        var emitted = ""
+        var emittedBox: CGRect = .zero
+        var empty = 0
+    }
+
+    private enum Job {
+        case zone(ReadZone, exclude: [NormRect])
+        case preview
+    }
 
     /// كلمات تساعد القارئ (أسماء الشخصيات) حتى لا «يصححها» لكلمات إنجليزية.
     var customWords: [String] {
@@ -39,72 +78,129 @@ final class SubtitleReader {
     }
     private var _customWords: [String] = []
 
-    /// معاينة مباشرة لكل قراءة (لشاشة تحديد المنطقة).
+    /// معاينة مباشرة لكل قراءة (لشاشة تحديد المناطق).
     var onPreview: (([OCRLine]) -> Void)? {
         get { lock.lock(); defer { lock.unlock() }; return _onPreview }
         set { lock.lock(); _onPreview = newValue; lock.unlock() }
     }
     private var _onPreview: (([OCRLine]) -> Void)?
 
-    func makeStream() -> AsyncStream<OCRResult> {
-        let (stream, cont) = AsyncStream<OCRResult>.makeStream(bufferingPolicy: .bufferingNewest(2))
+    /// يرجع true إذا كل نص الفقرة انترجم قبل (فيظهر من أول قراءة).
+    var isKnown: ((OCRBlock) -> Bool)? {
+        get { lock.lock(); defer { lock.unlock() }; return _isKnown }
+        set { lock.lock(); _isKnown = newValue; lock.unlock() }
+    }
+    private var _isKnown: ((OCRBlock) -> Bool)?
+
+    func makeStream() -> AsyncStream<ZoneRead> {
+        let (stream, cont) = AsyncStream<ZoneRead>.makeStream(bufferingPolicy: .bufferingNewest(8))
         lock.lock()
         continuation?.finish()
         continuation = cont
-        lastEmitted = ""
+        state = [:]
         lock.unlock()
         return stream
     }
 
-    func process(_ pb: CVPixelBuffer, region: NormRect) {
+    func process(_ pb: CVPixelBuffer, layout: ZoneLayout, screenText: Bool) {
         let now = CFAbsoluteTimeGetCurrent()
         lock.lock()
-        guard !busy, now - lastRun > 0.25, continuation != nil || _onPreview != nil else { lock.unlock(); return }
+        guard !busy else { lock.unlock(); return }
+        let wantsPreview = _onPreview != nil
+        var job: Job?
+        if wantsPreview && now - lastPreview > 0.4 {
+            job = .preview
+            lastPreview = now
+        } else if continuation != nil {
+            // المنطقة الأكثر تأخرًا عن موعدها، والحوار أولًا
+            var best: (zone: ReadZone, late: Double)?
+            for z in layout.zones where z.enabled && (z.kind == .subtitles || screenText) {
+                var late = now - (lastRun[z.kind] ?? 0) - z.kind.interval
+                guard late >= 0 else { continue }
+                if z.kind == .subtitles { late += 1 }
+                if late > (best?.late ?? -1) { best = (z, late) }
+            }
+            if let z = best?.zone {
+                let others = layout.zones
+                    .filter { $0.enabled && $0.kind != z.kind && $0.kind != .screen && ($0.kind == .subtitles || screenText) }
+                    .flatMap(\.rects)
+                job = .zone(z, exclude: z.kind == .screen ? others : [])
+                lastRun[z.kind] = now
+            }
+        }
+        guard let job else { lock.unlock(); return }
         busy = true
-        lastRun = now
         let words = _customWords
         lock.unlock()
 
         queue.async { [weak self] in
             guard let self else { return }
-            let lines = self.recognize(pb, region: region.clamped(), words: words)
-            self.lock.lock()
-            let preview = self._onPreview
-            self.handle(lines)
-            self.busy = false
-            self.lock.unlock()
-            preview?(lines)
+            switch job {
+            case .preview:
+                let lines = self.recognize(pb, region: .full, minHeight: 0.011, words: words)
+                self.lock.lock()
+                let preview = self._onPreview
+                self.busy = false
+                self.lock.unlock()
+                preview?(lines)
+            case .zone(let zone, let exclude):
+                var lines: [OCRLine] = []
+                for r in zone.rects {
+                    lines += self.recognize(pb, region: r, minHeight: zone.kind.minTextHeight, words: words)
+                }
+                if !exclude.isEmpty {
+                    lines.removeAll { l in exclude.contains { $0.contains(CGPoint(x: l.box.midX, y: l.box.midY)) } }
+                }
+                let blocks = Self.group(lines, kind: zone.kind).map { self.makeBlock($0, kind: zone.kind, pb: pb) }
+                self.lock.lock()
+                let known = self._isKnown
+                self.handle(zone.kind, blocks, known: known)
+                self.busy = false
+                self.lock.unlock()
+            }
         }
     }
 
     /// يُستدعى والقفل مأخوذ.
-    private func handle(_ lines: [OCRLine]) {
-        let text = lines.map(\.text).joined(separator: " ")
-        if text.count < 3 {
-            emptyCount += 1
-            if emptyCount == 8, !lastEmitted.isEmpty {   // ~2 ثانية بلا نص => نخفي الترجمة
-                lastEmitted = ""
-                continuation?.yield(.empty)
+    private func handle(_ kind: ZoneKind, _ blocks: [OCRBlock], known: ((OCRBlock) -> Bool)?) {
+        var st = state[kind] ?? ZoneState()
+        let n = Self.normalize(blocks.map(\.text).joined(separator: " "))
+        if n.count < 2 {
+            st.empty += 1
+            // الحوار يختفي بعد ~0.75 ثانية بلا نص، والباقي بعد قراءتين فاضيتين
+            if st.empty == (kind == .subtitles ? 5 : 2), !st.emitted.isEmpty {
+                st.emitted = ""
+                st.emittedBox = .zero
+                continuation?.yield(ZoneRead(kind: kind, blocks: []))
             }
-            candidate = ""
-            return
-        }
-        emptyCount = 0
-        let norm = Self.normalize(text)
-        if norm == Self.normalize(candidate) {
-            if norm != Self.normalize(lastEmitted) {
-                lastEmitted = text
-                continuation?.yield(OCRResult(lines: lines))
+            st.candidate = ""
+        } else {
+            st.empty = 0
+            let stable = n == st.candidate
+            let instant = !stable && (known.map { k in blocks.allSatisfy(k) } ?? false)
+            if stable || instant {
+                let box = blocks.dropFirst().reduce(blocks[0].box) { $0.union($1.box) }
+                let moved = abs(box.midX - st.emittedBox.midX) + abs(box.midY - st.emittedBox.midY) > 0.02
+                if n != st.emitted || moved {
+                    st.emitted = n
+                    st.emittedBox = box
+                    continuation?.yield(ZoneRead(kind: kind, blocks: blocks))
+                }
             }
+            st.candidate = n
         }
-        candidate = text
+        state[kind] = st
     }
 
-    /// نقص المنطقة المختارة من الصورة ونقرأها، ثم نرجع أماكن الأسطر بنسب من الصورة كاملة.
-    private func recognize(_ pb: CVPixelBuffer, region r: NormRect, words: [String]) -> [OCRLine] {
+    // MARK: - القراءة
+
+    /// نقص المنطقة من الصورة ونقرأها، ثم نرجع أماكن الأسطر بنسب من الصورة كاملة.
+    private func recognize(_ pb: CVPixelBuffer, region raw: NormRect, minHeight: Double, words: [String]) -> [OCRLine] {
+        let r = raw.clampedLoose()
         let W = CGFloat(CVPixelBufferGetWidth(pb)), H = CGFloat(CVPixelBufferGetHeight(pb))
         // CIImage أصله أسفل اليسار، ومنطقتنا أصلها أعلى اليسار
         let crop = CGRect(x: r.x * W, y: (1 - r.y - r.h) * H, width: r.w * W, height: r.h * H).integral
+        guard crop.width >= 8, crop.height >= 8 else { return [] }
         let image = CIImage(cvPixelBuffer: pb)
             .cropped(to: crop)
             .transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
@@ -114,14 +210,11 @@ final class SubtitleReader {
         request.recognitionLanguages = ["en-US"]
         request.usesLanguageCorrection = true
         if !words.isEmpty { request.customWords = words }
-        // أصغر نص ~1.6% من ارتفاع الصورة كاملة، مهما صغرت المنطقة
-        request.minimumTextHeight = Float(min(0.5, 0.016 / max(r.h, 0.05)))
+        request.minimumTextHeight = Float(min(0.5, minHeight / max(r.h, 0.03)))
 
         let handler = VNImageRequestHandler(ciImage: image, options: [.ciContext: ciContext])
         do { try handler.perform([request]) } catch { return [] }
-        let observations = (request.results ?? [])
-            .sorted { $0.boundingBox.midY > $1.boundingBox.midY }   // من الأعلى للأسفل
-        return observations.compactMap { obs -> OCRLine? in
+        return (request.results ?? []).compactMap { obs -> OCRLine? in
             guard let c = obs.topCandidates(1).first, c.confidence > 0.45 else { return nil }
             let b = obs.boundingBox   // نسبة من المنطقة، أصلها أسفل اليسار
             let box = CGRect(x: r.x + b.minX * r.w,
@@ -129,11 +222,148 @@ final class SubtitleReader {
                              width: b.width * r.w,
                              height: b.height * r.h)
             let t = c.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            return t.isEmpty ? nil : OCRLine(text: t, box: box)
+            // رموز الأزرار لحالها (X، O، R1) مش نص
+            guard t.count >= 2 || t.first?.isNumber == true else { return nil }
+            return OCRLine(text: t, box: box)
         }
     }
 
-    private static func normalize(_ s: String) -> String {
+    // MARK: - الفقرات
+
+    /// يجمع الأسطر المتتالية بنفس الحجم وتحت بعضها في فقرة واحدة.
+    static func group(_ lines: [OCRLine], kind: ZoneKind) -> [[OCRLine]] {
+        let sorted = lines.sorted { $0.box.minY < $1.box.minY }
+        var blocks: [[OCRLine]] = []
+        for line in sorted {
+            if var last = blocks.last, let prev = last.last {
+                let h = max(prev.box.height, line.box.height)
+                let gap = line.box.minY - prev.box.maxY
+                let ratio = max(prev.box.height, line.box.height) / max(min(prev.box.height, line.box.height), 0.001)
+                let overlapX = line.box.minX < prev.box.maxX && line.box.maxX > prev.box.minX
+                // الحوار يتجمع دائمًا. باقي المناطق: نجمع بس الجمل الطويلة المكسورة على سطرين،
+                // وعناصر القوائم القصيرة (Map / Game / Store) بتضل منفصلة
+                let wraps = prev.text.split(separator: " ").count >= 4 || line.text.first?.isLowercase == true
+                let joinable = kind == .subtitles || ((kind == .messages || kind == .hints || kind == .phone) && wraps)
+                if joinable, gap < h * 0.9, ratio < 1.6, overlapX {
+                    last.append(line)
+                    blocks[blocks.count - 1] = last
+                    continue
+                }
+            }
+            blocks.append([line])
+        }
+        return blocks
+    }
+
+    private func makeBlock(_ lines: [OCRLine], kind: ZoneKind, pb: CVPixelBuffer) -> OCRBlock {
+        let box = lines.dropFirst().reduce(lines[0].box) { $0.union($1.box) }
+        let lh = lines.map(\.box.height).reduce(0, +) / CGFloat(lines.count)
+        let align: BlockAlign
+        if lines.count >= 2 {
+            func spread(_ f: (CGRect) -> CGFloat) -> CGFloat {
+                let v = lines.map { f($0.box) }
+                return (v.max() ?? 0) - (v.min() ?? 0)
+            }
+            let l = spread(\.minX), c = spread(\.midX), r = spread(\.maxX)
+            align = c <= l && c <= r ? .center : (l <= r ? .left : .right)
+        } else if kind == .subtitles || kind == .objective {
+            align = .center
+        } else {
+            align = box.midX < 0.42 ? .left : (box.midX > 0.58 ? .right : .center)
+        }
+        let style = Self.sampleStyle(box: box, lineHeight: lh, pb: pb)
+        return OCRBlock(lines: lines, box: box, align: align, lineHeight: lh, style: style)
+    }
+
+    // MARK: - الألوان
+
+    /// يلقط لون الخط (أقوى بكسلات النص) ولون الخلفية (حلقة حول النص) من صورة اللعبة نفسها.
+    static func sampleStyle(box: CGRect, lineHeight: CGFloat, pb: CVPixelBuffer) -> TextStyle {
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return .fallback }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return .fallback }
+        let W = CVPixelBufferGetWidth(pb), H = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb)
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        func px(_ x: Int, _ y: Int) -> RGB {
+            let o = min(max(y, 0), H - 1) * bpr + min(max(x, 0), W - 1) * 4
+            return RGB(r: Double(p[o + 2]) / 255, g: Double(p[o + 1]) / 255, b: Double(p[o]) / 255)
+        }
+        let x0 = Int(box.minX * CGFloat(W)), x1 = Int(box.maxX * CGFloat(W))
+        let y0 = Int(box.minY * CGFloat(H)), y1 = Int(box.maxY * CGFloat(H))
+        guard x1 > x0 + 2, y1 > y0 + 2 else { return .fallback }
+        let lhPx = max(4, Int(lineHeight * CGFloat(H)))
+
+        var inside: [RGB] = []
+        let sx = max(1, (x1 - x0) / 64), sy = max(1, (y1 - y0) / 14)
+        for y in stride(from: y0, to: y1, by: sy) {
+            for x in stride(from: x0, to: x1, by: sx) { inside.append(px(x, y)) }
+        }
+
+        var ring: [RGB] = []
+        let padY = max(3, Int(Double(lhPx) * 0.45)), padX = max(4, Int(Double(lhPx) * 0.8))
+        let rx0 = max(0, x0 - padX), rx1 = min(W - 1, x1 + padX)
+        let ry0 = max(0, y0 - padY), ry1 = min(H - 1, y1 + padY)
+        let rsx = max(1, (rx1 - rx0) / 48), rsy = max(1, (ry1 - ry0) / 16)
+        for y in stride(from: ry0, through: ry1, by: rsy) {
+            for x in stride(from: rx0, through: rx1, by: rsx) {
+                if x >= x0 && x < x1 && y >= y0 && y < y1 { continue }
+                ring.append(px(x, y))
+            }
+        }
+        guard !inside.isEmpty, !ring.isEmpty else { return .fallback }
+
+        func mean(_ a: [RGB]) -> RGB {
+            let n = Double(max(a.count, 1))
+            return RGB(r: a.reduce(0) { $0 + $1.r } / n, g: a.reduce(0) { $0 + $1.g } / n, b: a.reduce(0) { $0 + $1.b } / n)
+        }
+        // الخلفية: نتجاهل أيقونات وخطوط فاصلة حوالين النص (بعيدة عن الوسيط)
+        let sortedLum = ring.map(\.lum).sorted()
+        let median = sortedLum[sortedLum.count / 2]
+        let kept = ring.filter { abs($0.lum - median) < 0.2 }
+        let ringMean = mean(kept.isEmpty ? ring : kept)
+        let ringLum = (kept.isEmpty ? ring : kept).map(\.lum)
+        let rl = ringLum.reduce(0, +) / Double(ringLum.count)
+        let ringStd = (ringLum.reduce(0) { $0 + ($1 - rl) * ($1 - rl) } / Double(ringLum.count)).squareRoot()
+        let solid = Double(kept.count) >= 0.7 * Double(ring.count) && ringStd < 0.06
+
+        // تقسيم بكسلات النص لمجموعتين (فاتح وغامق)
+        var lo = inside.map(\.lum).min() ?? 0, hi = inside.map(\.lum).max() ?? 1
+        if hi - lo < 0.12 {
+            return TextStyle(text: ringMean.lum > 0.5 ? .black : .white, bg: ringMean, solid: solid)
+        }
+        var dark: [RGB] = [], bright: [RGB] = []
+        for _ in 0..<6 {
+            dark.removeAll(keepingCapacity: true); bright.removeAll(keepingCapacity: true)
+            for c in inside {
+                if abs(c.lum - lo) <= abs(c.lum - hi) { dark.append(c) } else { bright.append(c) }
+            }
+            if !dark.isEmpty { lo = dark.map(\.lum).reduce(0, +) / Double(dark.count) }
+            if !bright.isEmpty { hi = bright.map(\.lum).reduce(0, +) / Double(bright.count) }
+        }
+        // النص هو المجموعة الأبعد عن لون الخلفية حوله
+        let textIsBright = abs(hi - rl) > abs(lo - rl)
+        var textPix = textIsBright ? bright : dark
+        let bgPix = textIsBright ? dark : bright
+        textPix.sort { textIsBright ? $0.lum > $1.lum : $0.lum < $1.lum }
+        var text = mean(Array(textPix.prefix(max(1, textPix.count / 2))))
+        var bg = ringMean
+        if !solid && !bgPix.isEmpty {
+            let m = mean(bgPix)
+            bg = RGB(r: (m.r + ringMean.r) / 2, g: (m.g + ringMean.g) / 2, b: (m.b + ringMean.b) / 2)
+        }
+        if abs(text.lum - bg.lum) < 0.3 {
+            text = bg.lum > 0.5 ? .black : .white
+        }
+        // خلفية المشهد: نغمّقها/نفتّحها شوي لتبين الكتابة متل ظل الألعاب
+        if !solid {
+            let k = text.lum > 0.5 ? 0.55 : 1.0
+            bg = RGB(r: bg.r * k, g: bg.g * k, b: bg.b * k)
+        }
+        return TextStyle(text: text, bg: bg, solid: solid)
+    }
+
+    static func normalize(_ s: String) -> String {
         s.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 }

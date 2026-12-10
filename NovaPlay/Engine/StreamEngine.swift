@@ -3,6 +3,19 @@ import CoreVideo
 import Translation
 
 /// مصدر صورة: مشهد تجريبي، فيديو، أو (لاحقًا) بث البلايستيشن.
+/// نص مترجم جاهز للرسم مكان النص الأصلي.
+struct OverlayBlock: Identifiable, Equatable {
+    let id: String
+    var kind: ZoneKind
+    var box: CGRect
+    var lineCount: Int
+    var lineHeight: CGFloat
+    var align: BlockAlign
+    var style: TextStyle
+    var runs: [ArabicRun]
+    var original: String
+}
+
 protocol StreamSource: AnyObject {
     var name: String { get }
     var onFrame: ((CVPixelBuffer) -> Void)? { get set }
@@ -21,11 +34,15 @@ final class StreamEngine: ObservableObject {
     @Published private(set) var originalLine = ""
     @Published private(set) var arabicLine = ""
     @Published private(set) var translationStatus = ""
-    /// مكان النص الإنجليزي الأصلي على الشاشة (نسبة من صورة اللعبة) لوضع «فوق النص الأصلي».
+    /// مكان نص الحوار الأصلي على الشاشة (نسبة من صورة اللعبة).
     @Published private(set) var originalBox: CGRect = .zero
+    /// الحوار المترجم مع ألوان الأسماء (لوضع الفقاعة).
+    @Published private(set) var subtitleRuns: [ArabicRun] = []
+    /// كل النصوص المترجمة بمكانها، لكل منطقة.
+    @Published private(set) var overlay: [ZoneKind: [OverlayBlock]] = [:]
     /// الترجمة بدون أسماء المتكلمين (للدبلجة).
     private(set) var spokenLine = ""
-    /// قراءة مباشرة لشاشة تحديد المنطقة.
+    /// قراءة مباشرة لكل الشاشة (لشاشة المناطق).
     @Published private(set) var ocrPreview: [OCRLine] = []
     var previewOCR = false {
         didSet {
@@ -39,12 +56,6 @@ final class StreamEngine: ObservableObject {
             }
         }
     }
-    /// منطقة قراءة مؤقتة (كل الشاشة) أثناء اختيار النص في المحرر.
-    var ocrRegionOverride: NormRect? {
-        get { probeLock.lock(); defer { probeLock.unlock() }; return _override }
-        set { probeLock.lock(); _override = newValue; probeLock.unlock() }
-    }
-    private var _override: NormRect?
     /// خطوة معالج معايرة الألوان المعروضة على النظارة (يقرأها خيط الرسم).
     var caProbe: CAProbe? {
         get { probeLock.lock(); defer { probeLock.unlock() }; return _caProbe }
@@ -52,6 +63,7 @@ final class StreamEngine: ObservableObject {
     }
     private let probeLock = NSLock()
     private var _caProbe: CAProbe?
+    private var latestFrame: CVPixelBuffer?
     @Published var calibrationMode = false {
         didSet { calibrationMode ? startCalibration() : stopCalibration() }
     }
@@ -63,8 +75,6 @@ final class StreamEngine: ObservableObject {
     let ocr = SubtitleReader()
     let dubber = ArabicDubber()
 
-    private let cacheLock = NSLock()
-    private var cache: [String: (String, String)] = [:]
     private var calibrationTimer: DispatchSourceTimer?
     private lazy var calibrationFrame: CVPixelBuffer? = CalibrationPattern.make(width: 1920, height: 1080)
 
@@ -102,6 +112,7 @@ final class StreamEngine: ObservableObject {
 
     func start(_ src: StreamSource) {
         stop()
+        _ = ZoneStore.shared   // يتجهز على الخيط الرئيسي قبل ما يقرأه خيط الفيديو
         source = src
         src.onFrame = { [weak self] pb in self?.handle(pb) }
         src.start()
@@ -115,16 +126,31 @@ final class StreamEngine: ObservableObject {
         isRunning = false
         originalLine = ""
         arabicLine = ""
+        subtitleRuns = []
+        overlay = [:]
         originalBox = .zero
         dubber.stop()
+        saveLastFrame()
+        TranslationMemory.shared.flush()
+    }
+
+    /// آخر صورة من اللعبة تصير خلفية شاشة المناطق.
+    func saveLastFrame() {
+        probeLock.lock()
+        let pb = latestFrame
+        latestFrame = nil
+        probeLock.unlock()
+        guard let pb else { return }
+        DispatchQueue.global(qos: .utility).async { ZoneStore.shared.storeFrame(pb) }
     }
 
     private func handle(_ pb: CVPixelBuffer) {
         if calibrationMode { return }
         broadcast(pb)
+        probeLock.lock(); latestFrame = pb; probeLock.unlock()
         let s = AppSettings.shared.current
         if s.translate || s.dub || previewOCR {
-            ocr.process(pb, region: ocrRegionOverride ?? s.ocrRegion)
+            ocr.process(pb, layout: ZoneStore.shared.active, screenText: s.translate && s.translateScreenText)
         }
     }
 
@@ -139,81 +165,152 @@ final class StreamEngine: ObservableObject {
             await MainActor.run { self.translationStatus = "لازم تنزيل اللغة العربية للترجمة" }
         }
 
+        ocr.isKnown = { block in
+            NameDetector.segments(block.lines.map(\.text))
+                .allSatisfy { TranslationMemory.shared.knows(StreamEngine.prepared($0.text)) }
+        }
         let stream = ocr.makeStream()
-        for await item in stream {
+        for await read in stream {
             if Task.isCancelled { break }
-            if item.lines.isEmpty {
-                await MainActor.run { self.originalLine = ""; self.arabicLine = ""; self.originalBox = .zero }
+            if read.isEmpty {
+                await MainActor.run { self.clear(read.kind) }
                 continue
             }
             let s = AppSettings.shared.current
-            let (names, version) = await MainActor.run { () -> ([NameEntry], Int) in
-                let g = NameGlossary.shared
-                return (s.protectNames ? g.active : [], g.version)
-            }
-            ocr.customWords = names.map(\.original)
 
-            let segments = NameDetector.segments(item.lines.map(\.text))
-            if s.autoDetectNames {
-                let found = NameDetector.candidates(segments)
+            // فقرات ← مقاطع حوار (اسم المتكلم لحاله)
+            var segsPerBlock: [[DialogueSegment]] = []
+            for b in read.blocks {
+                if read.kind == .map && Self.looksLikePlaceNames(b.text) { segsPerBlock.append([]); continue }
+                segsPerBlock.append(NameDetector.segments(b.lines.map(\.text)))
+            }
+            // نتعلم الأسماء من الحوار فقط (القوائم والتلميحات مليانة كلمات بحرف كبير)
+            if s.autoDetectNames && read.kind == .subtitles {
+                let found = NameDetector.candidates(segsPerBlock.flatMap { $0 })
                 if !found.isEmpty { await MainActor.run { NameGlossary.shared.learn(found) } }
             }
+            let names = await MainActor.run { s.protectNames ? NameGlossary.shared.active : [] }
+            ocr.customWords = names.map(\.original)
 
-            let key = "\(version)|\(s.protectNames)|" + item.text
-            var result = cached(key)
-            if result == nil {
-                var shown: [String] = []
-                var spoken: [String] = []
-                for seg in segments {
-                    guard let ar = await translate(seg.text, names: names, session: session) else { continue }
+            let texts = segsPerBlock.flatMap { $0 }.map(\.text)
+            let translated = await translateBatch(texts, names: names, session: session)
+
+            var idx = 0
+            var blocks: [OverlayBlock] = []
+            var spoken: [String] = []
+            var allRuns: [ArabicRun] = []
+            for (bi, b) in read.blocks.enumerated() {
+                var runs: [ArabicRun] = []
+                for seg in segsPerBlock[bi] {
+                    let ar = translated[idx]
+                    idx += 1
+                    guard let ar else { continue }
+                    if !runs.isEmpty { runs.append(ArabicRun(text: "\n", color: nil)) }
                     if let sp = seg.speaker {
-                        let spAr = await MainActor.run { NameGlossary.shared.lookup(sp)?.arabic } ?? Transliterator.arabic(sp)
-                        shown.append("\(spAr): \(ar)")
-                    } else {
-                        shown.append(ar)
+                        let e = names.first { $0.original.lowercased() == sp.lowercased() }
+                        runs.append(ArabicRun(text: e?.arabic ?? Transliterator.arabic(sp),
+                                              color: e?.colorIndex ?? NameColors.auto(for: sp)))
+                        runs.append(ArabicRun(text: ": ", color: nil))
                     }
+                    runs += ArabicRun.colorize(ar, names: names)
                     spoken.append(ar)
                 }
-                if !shown.isEmpty {
-                    result = (shown.joined(separator: "\n"), spoken.joined(separator: " "))
-                    store(key, result!)
-                }
+                guard !runs.isEmpty else { continue }
+                blocks.append(OverlayBlock(id: "\(read.kind.rawValue)-\(bi)-\(TranslationMemory.norm(b.text))",
+                                           kind: read.kind, box: b.box, lineCount: b.lines.count,
+                                           lineHeight: b.lineHeight, align: b.align, style: b.style,
+                                           runs: runs, original: b.text))
+                if !allRuns.isEmpty { allRuns.append(ArabicRun(text: "\n", color: nil)) }
+                allRuns += runs
             }
-            guard let done = result else { continue }
-            let (arabic, spokenText) = done
-            let original = item.lines.map(\.text).joined(separator: "\n")
+            guard !blocks.isEmpty else {
+                await MainActor.run { self.clear(read.kind) }
+                continue
+            }
+            let original = read.blocks.map(\.text).joined(separator: "\n")
+            let box = read.blocks.dropFirst().reduce(read.blocks[0].box) { $0.union($1.box) }
+            let spokenText = spoken.joined(separator: " ")
+            let kind = read.kind
+            let shown = allRuns
             await MainActor.run {
+                self.overlay[kind] = blocks
+                guard kind == .subtitles else { return }
+                let changed = self.spokenLine != spokenText
                 self.originalLine = original
-                self.arabicLine = arabic
+                self.arabicLine = ArabicRun.plain(shown)
+                self.subtitleRuns = shown
                 self.spokenLine = spokenText
-                self.originalBox = item.box
-                if AppSettings.shared.value.dub { self.dubber.speak(spokenText) }
+                self.originalBox = box
+                if changed && AppSettings.shared.value.dub { self.dubber.speak(spokenText) }
             }
         }
     }
 
-    /// يترجم جملة مع حماية أسماء الشخصيات. نص بحروف كبيرة كله يتحول لحالة جملة أولًا (ترجمته أدق).
-    private func translate(_ raw: String, names: [NameEntry], session: TranslationSession) async -> String? {
-        let text = Transliterator.isMostlyUppercase(raw) ? Transliterator.sentenceCase(raw) : raw
-        if let shielded = NameShield.shield(text, names: names),
-           let r = try? await session.translate(shielded.text),
-           let restored = NameShield.restore(r.targetText, shielded) {
-            return restored
+    private func clear(_ kind: ZoneKind) {
+        overlay[kind] = nil
+        if kind == .subtitles {
+            originalLine = ""
+            arabicLine = ""
+            subtitleRuns = []
+            spokenLine = ""
+            originalBox = .zero
         }
-        guard let r = try? await session.translate(text) else { return nil }
-        return NameShield.patchLatin(r.targetText, names: names)
     }
 
-    private func cached(_ k: String) -> (String, String)? {
-        cacheLock.lock(); defer { cacheLock.unlock() }
-        return cache[k]
+    /// نص بحروف كبيرة كله يتحول لحالة جملة أولًا (ترجمته أدق).
+    static func prepared(_ raw: String) -> String {
+        Transliterator.isMostlyUppercase(raw) ? Transliterator.sentenceCase(raw) : raw
     }
 
-    private func store(_ k: String, _ v: (String, String)) {
-        cacheLock.lock()
-        if cache.count > 500 { cache.removeAll() }
-        cache[k] = v
-        cacheLock.unlock()
+    /// أسماء أماكن أو أرقام بس (مربع الخريطة): ما بتنترجم.
+    static func looksLikePlaceNames(_ t: String) -> Bool {
+        let words = t.split(separator: " ").filter { $0.first?.isLetter == true }
+        guard !words.isEmpty else { return true }
+        return words.allSatisfy { $0.first?.isUppercase == true }
+    }
+
+    /// يترجم كل المقاطع دفعة وحدة: القاموس والذاكرة أولًا (فوري)، والباقي بطلب واحد لآبل.
+    private func translateBatch(_ texts: [String], names: [NameEntry], session: TranslationSession) async -> [String?] {
+        var out = [String?](repeating: nil, count: texts.count)
+        struct Pending { var index: Int; var source: String; var shield: NameShield.Shielded?; var prepared: String }
+        var pending: [Pending] = []
+        for (i, raw) in texts.enumerated() {
+            let prepared = Self.prepared(raw)
+            if let d = UIPhrases.lookup(prepared) { out[i] = d; continue }
+            if let m = TranslationMemory.shared.lookup(prepared, names: names) { out[i] = m; continue }
+            let sh = NameShield.shield(prepared, names: names)
+            pending.append(Pending(index: i, source: sh?.text ?? prepared, shield: sh, prepared: prepared))
+        }
+        guard !pending.isEmpty else { return out }
+
+        var results: [String: String] = [:]
+        let requests = pending.enumerated().map { k, p in
+            TranslationSession.Request(sourceText: p.source, clientIdentifier: String(k))
+        }
+        if let responses = try? await session.translations(from: requests) {
+            for r in responses {
+                if let id = r.clientIdentifier { results[id] = r.targetText }
+            }
+        }
+        for (k, p) in pending.enumerated() {
+            var target = results[String(k)]
+            if target == nil { target = try? await session.translate(p.source).targetText }
+            guard let t = target else { continue }
+            var final: String?
+            if let sh = p.shield {
+                final = NameShield.restore(t, sh)
+                if final == nil, let plain = try? await session.translate(p.prepared).targetText {
+                    final = NameShield.patchLatin(plain, names: names)
+                }
+            } else {
+                final = NameShield.patchLatin(t, names: names)
+            }
+            if let f = final {
+                out[p.index] = f
+                TranslationMemory.shared.store(p.prepared, arabic: f, names: names)
+            }
+        }
+        return out
     }
 
     // MARK: - شبكة المعايرة للنظارة

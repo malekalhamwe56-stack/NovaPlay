@@ -136,6 +136,7 @@ final class PS5StreamSource: StreamSource {
         link.micOn = false
         link.keyboardText = nil
         link.gameName = nil
+        ZoneStore.shared.sessionStarted()
         task = Task { [weak self] in
             guard let self else { return }
             // 0) اختيار المسار (البيت، عنوان خارجي، أو خوادم PlayStation)
@@ -281,6 +282,7 @@ final class PS5StreamSource: StreamSource {
                         PS5Link.shared.gameName = name
                         GameProfiles.shared.gameDetected(titleID: id, name: name)
                         NameGlossary.shared.setGame(id: id, name: name)
+                        ZoneStore.shared.setGame(id: id, name: name)
                     }
                 }
                 try? await Task.sleep(for: .seconds(10))

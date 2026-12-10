@@ -1,5 +1,6 @@
 import Foundation
 import NaturalLanguage
+import SwiftUI
 
 // ───────────────────────────────────────────────────────────────
 //  أسماء الشخصيات: تُكتشف من الحوارات، تُحفظ لكل لعبة، ولا تُترجم حرفيًا.
@@ -14,6 +15,76 @@ struct NameEntry: Codable, Identifiable, Equatable {
     var enabled = true            // لا = مش اسم، ترجم الكلمة عادي
     var auto = false              // اكتُشف تلقائيًا
     var seen = 1
+    var color: Int?               // لون الاسم بالترجمة (رقم من NameColors)، nil = تلقائي
+
+    var colorIndex: Int { color ?? NameColors.auto(for: original) }
+}
+
+/// ألوان أسماء الشخصيات: كل شخصية لونها ثابت بكل الجلسات.
+enum NameColors {
+    static let palette: [Color] = [
+        Color(hex: 0x5AC8FA), Color(hex: 0xFFD60A), Color(hex: 0xFF6482), Color(hex: 0x30D158),
+        Color(hex: 0xBF5AF2), Color(hex: 0xFF9F0A), Color(hex: 0x64D2FF), Color(hex: 0xA2E635),
+    ]
+
+    static func color(_ i: Int) -> Color { palette[((i % palette.count) + palette.count) % palette.count] }
+
+    /// رقم ثابت من الاسم (hashValue يتغير مع كل تشغيل فما بينفع).
+    static func auto(for name: String) -> Int {
+        var h: UInt32 = 5381
+        for u in name.lowercased().unicodeScalars { h = (h &* 33) &+ u.value }
+        return Int(h % UInt32(palette.count))
+    }
+}
+
+/// قطعة من الترجمة: نص عادي، أو اسم شخصية بلونه.
+struct ArabicRun: Equatable {
+    var text: String
+    var color: Int?
+
+    /// يقسم النص العربي ويلوّن أسماء الشخصيات الموجودة فيه.
+    static func colorize(_ text: String, names: [NameEntry]) -> [ArabicRun] {
+        let usable = names.filter { $0.enabled && $0.arabic.count >= 2 }
+            .sorted { $0.arabic.count > $1.arabic.count }
+        guard !usable.isEmpty, !text.isEmpty else { return [ArabicRun(text: text, color: nil)] }
+        var runs = [ArabicRun(text: text, color: nil)]
+        for e in usable {
+            var next: [ArabicRun] = []
+            for r in runs {
+                guard r.color == nil else { next.append(r); continue }
+                var rest = Substring(r.text)
+                while let range = rest.range(of: e.arabic) {
+                    // ما نلوّن جزء من كلمة أطول (إلا حروف العطف والجر الملتصقة: وكراتوس، لأتريوس)
+                    let before: Character? = range.lowerBound > rest.startIndex ? rest[rest.index(before: range.lowerBound)] : nil
+                    let after: Character? = range.upperBound < rest.endIndex ? rest[range.upperBound] : nil
+                    let beforeOK = before.map { !$0.isLetter || "وفبكل".contains($0) } ?? true
+                    let afterOK = after.map { !$0.isLetter } ?? true
+                    if beforeOK && afterOK {
+                        if range.lowerBound > rest.startIndex { next.append(ArabicRun(text: String(rest[..<range.lowerBound]), color: nil)) }
+                        next.append(ArabicRun(text: String(rest[range]), color: e.colorIndex))
+                    } else {
+                        next.append(ArabicRun(text: String(rest[..<range.upperBound]), color: nil))
+                    }
+                    rest = rest[range.upperBound...]
+                }
+                if !rest.isEmpty { next.append(ArabicRun(text: String(rest), color: nil)) }
+            }
+            runs = next
+        }
+        return runs
+    }
+
+    static func plain(_ runs: [ArabicRun]) -> String { runs.map(\.text).joined() }
+
+    static func attributed(_ runs: [ArabicRun], colored: Bool = true) -> AttributedString {
+        var out = AttributedString()
+        for r in runs {
+            var a = AttributedString(r.text)
+            if colored, let c = r.color { a.foregroundColor = NameColors.color(c) }
+            out += a
+        }
+        return out
+    }
 }
 
 final class NameGlossary: ObservableObject {
