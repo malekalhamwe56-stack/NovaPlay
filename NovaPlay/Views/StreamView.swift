@@ -18,6 +18,7 @@ struct StreamView: View {
     @State private var logCopied = false
     @State private var showLayoutEditor = false
     @State private var showNames = false
+    @State private var appDrawer = false
     @ObservedObject private var profiles = GameProfiles.shared
     @ObservedObject private var names = NameGlossary.shared
 
@@ -50,11 +51,20 @@ struct StreamView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
 
-            if panelOpen {
+            if panelOpen && !appDrawer {
                 quickPanel
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(.top, 62)
                     .padding(.horizontal, 16)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+
+            if appDrawer {
+                AppDrawer { withAnimation(.snappy) { appDrawer = false } }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    .padding(.top, 62)
+                    .padding(.bottom, 10)
+                    .padding(.horizontal, 12)
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
 
@@ -220,6 +230,9 @@ struct StreamView: View {
             Spacer()
             circleButton("sparkles", "لوحة الذكاء الاصطناعي", Theme.cyan) {
                 withAnimation(.snappy) { panelOpen.toggle() }
+            }
+            circleButton("gearshape.fill", "إعدادات التطبيق بدون إيقاف البث", appDrawer ? Theme.cyan : Theme.text) {
+                withAnimation(.snappy) { appDrawer.toggle() }
             }
             circleButton("record.circle", "احفظ آخر 15 ثانية", Theme.rose) { clips.saveLastClip() }
             circleButton("xmark", "إنهاء الجلسة", Theme.text) { dismiss() }
