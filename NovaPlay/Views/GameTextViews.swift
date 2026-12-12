@@ -47,6 +47,13 @@ struct GameTextView: View {
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink { TranslationTestView() } label: {
+                    Text("اختبار جودة وسرعة الترجمة")
+                }
+            } footer: {
+                Text("بيترجم عيّنة سطور بآبل على جهازك وبيقيس السرعة، لنقارنها مع موديلات تانية.")
+            }
             fileSection
             if store.stats.imported && !importing {
                 pretranslateSection
