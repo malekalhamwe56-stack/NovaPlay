@@ -77,6 +77,8 @@ struct NovaSettings: Codable, Equatable {
     var protectNames = true                      // لا تترجم أسماء الشخصيات
     var namesLatin = true                        // الأسماء تبقى بالإنجليزي متل ما هي بالترجمة (الكتابة العربية بس لنطق الدبلجة)
     var autoDetectNames = true                   // اكتشف الأسماء تلقائيًا من الحوارات
+    var gameTextOn = true                        // استعمل نص اللعبة المستورد (إذا موجود) للترجمة الفورية
+    var gameTextOnBattery = false                // كمّل الترجمة المسبقة الكاملة حتى بدون شاحن
     var dubVoiceID = ""
     var dubRate: Double = 0.52
 

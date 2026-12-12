@@ -189,6 +189,9 @@ final class StreamEngine: ObservableObject {
     // MARK: - الترجمة (على الجهاز عبر إطار Translation من آبل)
 
     func runTranslation(_ session: TranslationSession) async {
+        GameText.shared.syncMode()
+        GameTextTranslator.shared.setStreaming(true)
+        defer { GameTextTranslator.shared.setStreaming(false) }
         await MainActor.run { self.translationStatus = "جارٍ تجهيز الترجمة العربية…" }
         do {
             try await session.prepareTranslation()
@@ -199,7 +202,10 @@ final class StreamEngine: ObservableObject {
 
         ocr.isKnown = { block in
             NameDetector.segments(block.lines.map(\.text))
-                .allSatisfy { TranslationMemory.shared.knows(StreamEngine.prepared($0.text)) }
+                .allSatisfy {
+                    let t = StreamEngine.prepared($0.text)
+                    return TranslationMemory.shared.knows(t) || GameText.shared.knows(t)
+                }
         }
         let stream = ocr.makeStream()
         for await read in stream {
@@ -308,20 +314,40 @@ final class StreamEngine: ObservableObject {
         return words.allSatisfy { $0.first?.isUppercase == true }
     }
 
-    /// يترجم كل المقاطع دفعة وحدة: القاموس والذاكرة أولًا (فوري)، والباقي بطلب واحد لآبل.
+    /// يترجم كل المقاطع دفعة وحدة: القاموس ونص اللعبة والذاكرة أولًا (فوري)، والباقي بطلب واحد لآبل.
     private func translateBatch(_ texts: [String], names: [NameEntry], session: TranslationSession) async -> [String?] {
         var out = [String?](repeating: nil, count: texts.count)
         let latin = AppSettings.shared.current.namesLatin
-        struct Pending { var index: Int; var source: String; var shield: NameShield.Shielded?; var prepared: String }
+        let gameOn = AppSettings.shared.current.gameTextOn
+        struct Pending {
+            var index: Int
+            var source: String          // يلي منبعته لآبل (بعد حماية الأسماء)
+            var shield: NameShield.Shielded?
+            var prepared: String        // كما انقرا من الشاشة (مفتاح الذاكرة)
+            var english: String         // الإنجليزي الصحيح (من نص اللعبة إذا القراءة كانت غلط)
+        }
         var pending: [Pending] = []
         for (i, raw) in texts.enumerated() {
             let prepared = Self.prepared(raw)
             if let d = UIPhrases.lookup(prepared) { out[i] = d; continue }
+            if gameOn, let g = GameText.shared.exact(prepared) { out[i] = g; continue }
             if let m = TranslationMemory.shared.lookup(prepared, names: names) { out[i] = m; continue }
-            let sh = NameShield.shield(prepared, names: names)
-            pending.append(Pending(index: i, source: sh?.text ?? prepared, shield: sh, prepared: prepared))
+            var english = prepared
+            if gameOn, let match = GameText.shared.find(prepared) {
+                switch match {
+                case .arabic(let a): out[i] = a
+                case .corrected(let en): english = en
+                }
+                if out[i] != nil { continue }
+            }
+            let sh = NameShield.shield(english, names: names)
+            pending.append(Pending(index: i, source: sh?.text ?? english, shield: sh, prepared: prepared, english: english))
         }
         guard !pending.isEmpty else { return out }
+
+        // نوقّف الترجمة المسبقة لحد ما نخلص (الحية أهم)
+        GameTextTranslator.shared.liveBegin()
+        defer { GameTextTranslator.shared.liveEnd() }
 
         var results: [String: String] = [:]
         let requests = pending.enumerated().map { k, p in
@@ -339,7 +365,7 @@ final class StreamEngine: ObservableObject {
             var final: String?
             if let sh = p.shield {
                 final = NameShield.restore(t, sh, latin: latin)
-                if final == nil, let plain = try? await session.translate(p.prepared).targetText {
+                if final == nil, let plain = try? await session.translate(p.english).targetText {
                     final = NameShield.patchLatin(plain, names: names, toArabic: !latin)
                 }
             } else {
@@ -348,6 +374,7 @@ final class StreamEngine: ObservableObject {
             if let f = final {
                 out[p.index] = f
                 TranslationMemory.shared.store(p.prepared, arabic: f, names: names)
+                if gameOn { GameText.shared.remember(english: p.english, arabic: f) }
             }
         }
         return out

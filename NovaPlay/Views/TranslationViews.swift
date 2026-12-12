@@ -459,6 +459,7 @@ struct TranslationSettingsView: View {
     @ObservedObject private var names = NameGlossary.shared
     @ObservedObject private var zones = ZoneStore.shared
     @ObservedObject private var engine = StreamEngine.shared
+    @ObservedObject private var gameText = GameText.shared
     @State private var memoryCount = 0
 
     static func seconds(_ v: Double) -> String {
@@ -542,6 +543,14 @@ struct TranslationSettingsView: View {
                 Text("شو بينقرا")
             } footer: {
                 Text("الحوار بينترجم وبيندبلج. لما «ترجمة نصوص الشاشة» مفعّلة، بتنترجم كمان القوائم والمهام والتلميحات والرسائل بمكانها، بدون دبلجة.")
+            }
+
+            Section {
+                NavigationLink { GameTextView() } label: {
+                    LabeledContent("نص اللعبة (ملف الجمل)", value: gameText.stats.imported ? "جاهز" : "ما انستورد")
+                }
+            } footer: {
+                Text("استورد ملف نص اللعبة (en-US.tsv) لتطلع الترجمة فورًا بدون ما تنتظر آبل.")
             }
 
             Section {
