@@ -43,9 +43,10 @@ struct ArabicRun: Equatable {
     var color: Int?
 
     /// يقسم النص العربي ويلوّن أسماء الشخصيات الموجودة فيه.
-    static func colorize(_ text: String, names: [NameEntry]) -> [ArabicRun] {
-        let usable = names.filter { $0.enabled && $0.arabic.count >= 2 }
-            .sorted { $0.arabic.count > $1.arabic.count }
+    static func colorize(_ text: String, names: [NameEntry], latin: Bool = false) -> [ArabicRun] {
+        func key(_ e: NameEntry) -> String { latin ? e.original : e.arabic }
+        let usable = names.filter { $0.enabled && key($0).count >= 2 }
+            .sorted { key($0).count > key($1).count }
         guard !usable.isEmpty, !text.isEmpty else { return [ArabicRun(text: text, color: nil)] }
         var runs = [ArabicRun(text: text, color: nil)]
         for e in usable {
@@ -53,11 +54,11 @@ struct ArabicRun: Equatable {
             for r in runs {
                 guard r.color == nil else { next.append(r); continue }
                 var rest = Substring(r.text)
-                while let range = rest.range(of: e.arabic) {
+                while let range = rest.range(of: key(e), options: latin ? [.caseInsensitive] : []) {
                     // ما نلوّن جزء من كلمة أطول (إلا حروف العطف والجر الملتصقة: وكراتوس، لأتريوس)
                     let before: Character? = range.lowerBound > rest.startIndex ? rest[rest.index(before: range.lowerBound)] : nil
                     let after: Character? = range.upperBound < rest.endIndex ? rest[range.upperBound] : nil
-                    let beforeOK = before.map { !$0.isLetter || "وفبكل".contains($0) } ?? true
+                    let beforeOK = before.map { !$0.isLetter || "وفبكلـ".contains($0) } ?? true
                     let afterOK = after.map { !$0.isLetter } ?? true
                     if beforeOK && afterOK {
                         if range.lowerBound > rest.startIndex { next.append(ArabicRun(text: String(rest[..<range.lowerBound]), color: nil)) }
@@ -375,7 +376,7 @@ enum NameShield {
 
     struct Shielded {
         var text: String
-        var swaps: [(variants: [String], arabic: String)]
+        var swaps: [(variants: [String], arabic: String, original: String)]
     }
 
     /// يرجع النص بعد تبديل الأسماء، أو nil إن ما في أسماء.
@@ -384,7 +385,7 @@ enum NameShield {
             .sorted { $0.original.count > $1.original.count }    // «Lady Freya» قبل «Freya»
         guard !usable.isEmpty else { return nil }
         var out = text
-        var swaps: [(variants: [String], arabic: String)] = []
+        var swaps: [(variants: [String], arabic: String, original: String)] = []
         var malePool = male.filter { p in !text.localizedCaseInsensitiveContains(p.0) }
         var femalePool = female.filter { p in !text.localizedCaseInsensitiveContains(p.0) }
         for e in usable {
@@ -395,29 +396,48 @@ enum NameShield {
             guard let proxy = e.female ? (femalePool.isEmpty ? nil : femalePool.removeFirst())
                                        : (malePool.isEmpty ? nil : malePool.removeFirst()) else { continue }
             out = re.stringByReplacingMatches(in: out, range: range, withTemplate: proxy.0)
-            swaps.append((proxy.1, e.arabic))
+            swaps.append((proxy.1, e.arabic, e.original))
         }
         return swaps.isEmpty ? nil : Shielded(text: out, swaps: swaps)
     }
 
     /// يرجع الأسماء العربية؛ nil إذا الترجمة ضيّعت أحد الأسماء (نرجع للترجمة العادية).
-    static func restore(_ translated: String, _ s: Shielded) -> String? {
+    static func restore(_ translated: String, _ s: Shielded, latin: Bool = false) -> String? {
         var out = translated
         for swap in s.swaps {
             guard let v = swap.variants.sorted(by: { $0.count > $1.count }).first(where: { out.contains($0) }) else { return nil }
-            out = out.replacingOccurrences(of: v, with: swap.arabic)
+            out = latin ? swapLatin(out, variant: v, latin: swap.original)
+                        : out.replacingOccurrences(of: v, with: swap.arabic)
         }
         return out
     }
 
-    /// إذا الترجمة العادية خلّت اسمًا بالإنجليزي، نكتبه بالعربي.
-    static func patchLatin(_ translated: String, names: [NameEntry]) -> String {
+    /// يحط الاسم الإنجليزي مكان الاسم البديل. حرف العطف أو الجر الملتصق بالبديل («ومايكل»، «لمايكل»)
+    /// بينفصل عن الاسم الإنجليزي: «و Kratos»، «لـKratos».
+    private static func swapLatin(_ text: String, variant: String, latin: String) -> String {
+        let pattern = "(?<![\\p{L}\\p{M}])([وفبكل]?)" + NSRegularExpression.escapedPattern(for: variant)
+        var out = text
+        if let re = try? NSRegularExpression(pattern: pattern) {
+            let ns = text as NSString
+            for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+                let prefix = m.range(at: 1).length > 0 ? ns.substring(with: m.range(at: 1)) : ""
+                let glue = prefix.isEmpty ? "" : (prefix == "و" || prefix == "ف" ? " " : "ـ")
+                out = (out as NSString).replacingCharacters(in: m.range, with: prefix + glue + latin)
+            }
+        }
+        // لو بقي البديل ملصوق بكلمة تانية، منبدّله هو كمان
+        return out.replacingOccurrences(of: variant, with: latin)
+    }
+
+    /// toArabic: إذا الترجمة العادية خلّت اسمًا بالإنجليزي، نكتبه بالعربي (للنطق بالدبلجة، أو إذا الأسماء بالعربي).
+    /// غير هيك منرجّع شكل الاسم الإنجليزي متل ما هو باللعبة (Kratos مش kratos).
+    static func patchLatin(_ translated: String, names: [NameEntry], toArabic: Bool = true) -> String {
         var out = translated
         for e in names where e.enabled {
             let pattern = "(?<![A-Za-z])" + NSRegularExpression.escapedPattern(for: e.original) + "(?![A-Za-z])"
             guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
             out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out),
-                                              withTemplate: NSRegularExpression.escapedTemplate(for: e.arabic))
+                                              withTemplate: NSRegularExpression.escapedTemplate(for: toArabic ? e.arabic : e.original))
         }
         return out
     }

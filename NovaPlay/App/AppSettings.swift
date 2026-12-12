@@ -75,6 +75,7 @@ struct NovaSettings: Codable, Equatable {
     var subBgOpacity: Double = 0.72
     var subShowOriginal = true
     var protectNames = true                      // لا تترجم أسماء الشخصيات
+    var namesLatin = true                        // الأسماء تبقى بالإنجليزي متل ما هي بالترجمة (الكتابة العربية بس لنطق الدبلجة)
     var autoDetectNames = true                   // اكتشف الأسماء تلقائيًا من الحوارات
     var dubVoiceID = ""
     var dubRate: Double = 0.52

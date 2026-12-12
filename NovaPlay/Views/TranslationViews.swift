@@ -583,8 +583,12 @@ struct NamesView: View {
             Section {
                 Toggle("لا تترجم أسماء الشخصيات", isOn: $settings.value.protectNames)
                 Toggle("اكتشف الأسماء تلقائيًا", isOn: $settings.value.autoDetectNames)
+                Toggle("خلّي الأسماء بالإنجليزي متل ما هي", isOn: $settings.value.namesLatin)
+                    .disabled(!settings.value.protectNames)
             } footer: {
-                Text("التطبيق بيلقط اسم المتكلم (مثل «ATREUS:») وأسماء الأشخاص والأماكن من الحوار، وبيكتبها بالعربي. عدّل الكتابة أو اضغط على اسم وقلّه «مش اسم» إذا غلط.")
+                Text(settings.value.namesLatin
+                     ? "التطبيق بيلقط اسم المتكلم (مثل «ATREUS:») وأسماء الأشخاص والأماكن من الحوار، وبيخليها بالترجمة بالإنجليزي متل ما هي (Atreus)، وبيترجم الكلام بس. الكتابة العربية تحت بتستعمل بس لنطق الاسم بالدبلجة. اضغط على اسم وقلّه «مش اسم» إذا غلط."
+                     : "التطبيق بيلقط اسم المتكلم (مثل «ATREUS:») وأسماء الأشخاص والأماكن من الحوار، وبيكتبها بالعربي. عدّل الكتابة أو اضغط على اسم وقلّه «مش اسم» إذا غلط.")
             }
 
             Section {
@@ -641,7 +645,7 @@ private struct NameRow: View {
                     .font(.caption2).foregroundStyle(entry.auto ? Theme.cyan : Theme.muted)
             }
             Spacer()
-            TextField("بالعربي", text: Binding(get: { entry.arabic }, set: { v in
+            TextField(settings.value.namesLatin ? "نطقه بالدبلجة" : "بالعربي", text: Binding(get: { entry.arabic }, set: { v in
                 var e = entry; e.arabic = v; glossary.update(e, in: key)
             }))
             .multilineTextAlignment(.trailing)

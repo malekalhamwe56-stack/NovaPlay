@@ -235,20 +235,24 @@ final class StreamEngine: ObservableObject {
             var allRuns: [ArabicRun] = []
             for (bi, b) in read.blocks.enumerated() {
                 var runs: [ArabicRun] = []
+                let latin = s.namesLatin
                 for seg in segsPerBlock[bi] {
                     let ar = translated[idx]
                     idx += 1
                     // الترجمة رجعت بلا ولا حرف عربي (اسم أو كود): نخلي الأصل ظاهر
                     guard let ar, ar.unicodeScalars.contains(where: { (0x0600...0x06FF).contains($0.value) }) else { continue }
                     if !runs.isEmpty { runs.append(ArabicRun(text: "\n", color: nil)) }
+                    // اسم إنجليزي بأول السطر: نثبّت الاتجاه من اليمين لحتى ما ينعكس السطر العربي
+                    if latin { runs.append(ArabicRun(text: "\u{200F}", color: nil)) }
                     if let sp = seg.speaker {
                         let e = names.first { $0.original.lowercased() == sp.lowercased() }
-                        runs.append(ArabicRun(text: e?.arabic ?? Transliterator.arabic(sp),
-                                              color: e?.colorIndex ?? NameColors.auto(for: sp)))
+                        let shown = latin ? (e?.original ?? Transliterator.displayCase(sp)) : (e?.arabic ?? Transliterator.arabic(sp))
+                        runs.append(ArabicRun(text: shown, color: e?.colorIndex ?? NameColors.auto(for: sp)))
                         runs.append(ArabicRun(text: ": ", color: nil))
                     }
-                    runs += ArabicRun.colorize(ar, names: names)
-                    spoken.append(ar)
+                    runs += ArabicRun.colorize(ar, names: names, latin: latin)
+                    // الصوت العربي ما بيقرا حروف إنجليزية: للدبلجة منكتب الاسم بالعربي
+                    spoken.append(latin ? NameShield.patchLatin(ar, names: names, toArabic: true) : ar)
                 }
                 guard !runs.isEmpty else { continue }
                 blocks.append(OverlayBlock(id: "\(read.kind.rawValue)-\(bi)-\(TranslationMemory.norm(b.text))",
@@ -307,6 +311,7 @@ final class StreamEngine: ObservableObject {
     /// يترجم كل المقاطع دفعة وحدة: القاموس والذاكرة أولًا (فوري)، والباقي بطلب واحد لآبل.
     private func translateBatch(_ texts: [String], names: [NameEntry], session: TranslationSession) async -> [String?] {
         var out = [String?](repeating: nil, count: texts.count)
+        let latin = AppSettings.shared.current.namesLatin
         struct Pending { var index: Int; var source: String; var shield: NameShield.Shielded?; var prepared: String }
         var pending: [Pending] = []
         for (i, raw) in texts.enumerated() {
@@ -333,12 +338,12 @@ final class StreamEngine: ObservableObject {
             guard let t = target else { continue }
             var final: String?
             if let sh = p.shield {
-                final = NameShield.restore(t, sh)
+                final = NameShield.restore(t, sh, latin: latin)
                 if final == nil, let plain = try? await session.translate(p.prepared).targetText {
-                    final = NameShield.patchLatin(plain, names: names)
+                    final = NameShield.patchLatin(plain, names: names, toArabic: !latin)
                 }
             } else {
-                final = NameShield.patchLatin(t, names: names)
+                final = NameShield.patchLatin(t, names: names, toArabic: !latin)
             }
             if let f = final {
                 out[p.index] = f

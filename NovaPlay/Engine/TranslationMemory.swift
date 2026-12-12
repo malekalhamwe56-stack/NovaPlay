@@ -75,8 +75,10 @@ final class TranslationMemory {
     /// بصمة الأسماء الموجودة بالنص: «Atreus=أتريوس|Kratos=كراتوس».
     static func signature(_ text: String, names: [NameEntry]) -> String {
         let low = text.lowercased()
+        let latin = AppSettings.shared.current.namesLatin
+        // وضع الأسماء بالإنجليزي له بصمة غير: ترجمات قديمة بأسماء عربية ما بتنعرض
         return names.filter { $0.enabled && low.contains($0.original.lowercased()) }
-            .map { "\($0.original.lowercased())=\($0.arabic)" }
+            .map { latin ? "\($0.original.lowercased())=@\($0.original)" : "\($0.original.lowercased())=\($0.arabic)" }
             .sorted()
             .joined(separator: "|")
     }
